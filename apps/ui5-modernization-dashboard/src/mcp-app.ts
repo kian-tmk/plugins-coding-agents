@@ -302,10 +302,18 @@ const SCREEN_HEIGHTS: Record<"idle" | "dashboard" | "completed", number> = {
 // (no clamp). Set in handleHostContext.
 let hostMaxHeight = 0;
 
+// The screen we last asked the host to size for. showScreen runs on EVERY poll
+// (~1.5s), so without this guard we'd re-send an identical sendSizeChanged each
+// tick — and the host relayouts on each one, making the panel visibly pulse
+// (shrink + grow back). Only request when the screen actually changes.
+let lastSizedScreen: "idle" | "dashboard" | "completed" | null = null;
+
 function requestScreenHeight(name: "idle" | "dashboard" | "completed") {
   // Only meaningful in the Desktop MCP bridge; in the browser the window owns the
   // height and sendSizeChanged is a no-op.
   if (standaloneMode) return;
+  if (name === lastSizedScreen) return; // no change → don't re-trigger a host relayout
+  lastSizedScreen = name;
   let height = SCREEN_HEIGHTS[name];
   if (hostMaxHeight > 0) height = Math.min(height, hostMaxHeight);
   app.sendSizeChanged({ width: PREFERRED_WIDTH, height }).catch(() => {});
@@ -2184,6 +2192,10 @@ app.connect().then(async () => {
   // Propagate iframe height to html/body so height:100% works in CSS
   document.documentElement.style.height = "100%";
   document.body.style.height = "100%";
+  // Desktop idle uses a smaller illustration than the browser. The HTML pins
+  // design="Scene" (large, right for the full-window browser idle); in the
+  // compact desktop idle panel that is oversized, so step it down to "Dialog".
+  document.getElementById("idle-illustration")?.setAttribute("design", "Dialog");
   const ctx = app.getHostContext();
   if (ctx) handleHostContext(ctx);
   // Initial height request; the first showScreen (via applyState below) refines
