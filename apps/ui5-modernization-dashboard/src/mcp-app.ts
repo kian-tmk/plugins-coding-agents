@@ -235,12 +235,6 @@ function renderHistoryBody() {
 // the panel renders a bit wider than the default.
 const PREFERRED_WIDTH = 720;
 
-// Upper bound for the height we ask the host for. Above this the screen scrolls
-// (see .screen overflow in mcp-app.css) rather than requesting an ever-taller
-// panel. Keeps the running screen tall enough to show the phase table while the
-// idle screen shrinks back down after a reset.
-const MAX_DESKTOP_HEIGHT = 900;
-
 // ── MCP App ──────────────────────────────────────────────────────────────────
 
 const app = new App({ name: "UI5 Modernization", version: "1.0.0" });
@@ -254,6 +248,9 @@ function handleHostContext(ctx: McpUiHostContext) {
   if (modes) availableDisplayModes = modes;
   const dm = (ctx as any).displayMode as string | undefined;
   if (dm) currentDisplayMode = dm;
+  // Host's max iframe height — used to clamp our per-screen height requests.
+  const maxH = (ctx as any).maxDimensions?.maxHeight as number | undefined;
+  if (typeof maxH === "number" && maxH > 0) hostMaxHeight = maxH;
   syncFullscreenButtons();
 }
 
@@ -287,31 +284,31 @@ async function toggleFullscreen() {
   syncFullscreenButtons();
 }
 
-// Ask the host for a wider inline frame AND a height that fits the current
-// content. Height is a REQUEST the host may cap or ignore — the .screen scroll
-// fallback (mcp-app.css) covers the case where it does. Measured from the live
-// document so the running screen grows for the phase table and the idle screen
-// shrinks back down after a reset. Capped at MAX_DESKTOP_HEIGHT.
-let sizeRequestTimer: ReturnType<typeof setTimeout> | null = null;
-let lastRequestedHeight = 0;
+// Ask the host for a wider inline frame AND a per-screen iframe height. We do NOT
+// measure content — the Desktop flex:1 layout fills whatever iframe height the
+// host grants, so the job here is simply to request an iframe tall enough for
+// each screen. Idle is medium (smaller than running, but not cramped); running
+// and completed are generous. Each request is a hint the host may cap — it is
+// clamped to the host's reported maxHeight, and the .screen scroll fallback
+// (mcp-app.css) covers the case where the host still gives less. Px values are
+// starting points, tuned by trying them in the real Desktop widget.
+const SCREEN_HEIGHTS: Record<"idle" | "dashboard" | "completed", number> = {
+  idle: 480,
+  dashboard: 760,
+  completed: 760,
+};
 
-function requestPreferredSize() {
-  // Only meaningful in the Desktop MCP bridge; in the browser the window owns
-  // the height and sendSizeChanged is a no-op.
+// Host-reported max iframe height (from HostContext.maxDimensions). 0 = unknown
+// (no clamp). Set in handleHostContext.
+let hostMaxHeight = 0;
+
+function requestScreenHeight(name: "idle" | "dashboard" | "completed") {
+  // Only meaningful in the Desktop MCP bridge; in the browser the window owns the
+  // height and sendSizeChanged is a no-op.
   if (standaloneMode) return;
-  const content = Math.ceil(document.body.scrollHeight);
-  const height = Math.max(1, Math.min(content, MAX_DESKTOP_HEIGHT));
-  if (Math.abs(height - lastRequestedHeight) < 8) return; // ignore sub-pixel/noise churn
-  lastRequestedHeight = height;
+  let height = SCREEN_HEIGHTS[name];
+  if (hostMaxHeight > 0) height = Math.min(height, hostMaxHeight);
   app.sendSizeChanged({ width: PREFERRED_WIDTH, height }).catch(() => {});
-}
-
-// Debounced wrapper: safe to call on every render/poll tick — it coalesces and
-// only actually emits when the measured height settled and changed.
-function scheduleSizeRequest() {
-  if (standaloneMode) return;
-  if (sizeRequestTimer) clearTimeout(sizeRequestTimer);
-  sizeRequestTimer = setTimeout(requestPreferredSize, 150);
 }
 
 // ── Render ───────────────────────────────────────────────────────────────────
@@ -320,9 +317,9 @@ function showScreen(name: "idle" | "dashboard" | "completed") {
   screenIdle.classList.toggle("hidden", name !== "idle");
   screenDashboard.classList.toggle("hidden", name !== "dashboard");
   screenCompleted.classList.toggle("hidden", name !== "completed");
-  // Re-fit the panel height to the newly visible screen (grows for the running
-  // phase table, shrinks back on reset → idle). Debounced; no-op in the browser.
-  scheduleSizeRequest();
+  // Ask the host for an iframe height that suits this screen (idle smaller than
+  // running/completed). No-op in the browser.
+  requestScreenHeight(name);
 }
 
 function setText(id: string, value: string) {
@@ -1968,12 +1965,6 @@ function applyState(raw: unknown) {
   }
 
   lastStatus = state.status;
-
-  // Content can grow within the same screen (a phase completes → the stepper and
-  // phase table get taller; activity detail expands) without a screen switch, so
-  // re-fit the panel height after every state apply. Debounced, so poll ticks
-  // that change nothing coalesce to no emit.
-  scheduleSizeRequest();
 }
 
 // ── Live timer ────────────────────────────────────────────────────────────────
@@ -2195,7 +2186,9 @@ app.connect().then(async () => {
   document.body.style.height = "100%";
   const ctx = app.getHostContext();
   if (ctx) handleHostContext(ctx);
-  requestPreferredSize();
+  // Initial height request; the first showScreen (via applyState below) refines
+  // it to the actual screen.
+  requestScreenHeight("idle");
 
   // Check if a run is already active on load
   let desktopInitDone = false;

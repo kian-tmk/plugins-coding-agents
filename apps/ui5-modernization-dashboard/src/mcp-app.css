@@ -39,16 +39,29 @@ body {
 .screen { max-height: 100vh; overflow-y: auto; }
 
 /* ── Idle ── */
+/* Center the (small) idle content within the available height WITHOUT forcing a
+   full-viewport min-height: min-height:100vh made the wrap 100vh tall even though
+   its content needs far less, which (a) overflowed the .screen scroll fallback in
+   the browser → unnecessary scrollbar, and (b) made the Desktop height measurement
+   report the full viewport so the panel never shrank on idle. The .screen flex
+   column (align-items/justify-content) handles centering; the wrap takes its
+   natural height. */
 .idle-wrap {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  min-height: 100vh;
   gap: 16px;
   padding: 32px;
   text-align: center;
 }
+/* Browser: make .app a full-viewport flex column so the idle screen can take the
+   leftover space ABOVE the footer and center its content there — without forcing
+   its own 100vh (which, stacked on top of the footer, overflowed the viewport and
+   caused the unnecessary idle scrollbar). Desktop is excluded: there .app is
+   height:100% and the panel height is measured from content. */
+body:not(.desktop) .app { display: flex; flex-direction: column; }
+.screen#screen-idle { align-items: center; justify-content: center; }
+body:not(.desktop) .screen#screen-idle { flex: 1; }
 .idle-hint {
   color: var(--text-muted);
   max-width: 380px;
