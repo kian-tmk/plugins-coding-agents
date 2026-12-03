@@ -417,9 +417,6 @@ body:not(.desktop) .screen#screen-idle { flex: 1; }
 
 /* Phase summary table cell accents */
 .phase-table { padding-inline: 0.75rem; box-sizing: border-box; }
-/* Desktop widget only: give the phase table a small inset so it doesn't span the
-   full panel width. Browser keeps the full completed-wrap width. */
-body.desktop .phase-table { width: 95%; margin: 0 auto; }
 /* Suppress the table's trailing footer border on the last row (the last phase has
    no gate row after it, so the border would otherwise dangle below Phase 6). */
 .phase-table ui5-table-row:last-of-type { border-bottom: none; }
@@ -705,6 +702,11 @@ body.desktop:not(.fullscreen) .completed-wrap {
   padding-top: 12px;
   padding-bottom: 16px;
 }
+
+/* Desktop: inset the whole completed content (stats, phase table, links …) by
+   2.5% on each side so it doesn't run the full panel width. The header sits
+   outside .completed-wrap, so it stays full-width as intended. */
+body.desktop .completed-wrap { padding-left: 2.5%; padding-right: 2.5%; }
 
 /* Fullscreen: fill remaining height, scroll freely, leave room for chat toolbar */
 body.desktop.fullscreen #screen-completed {
