@@ -50,6 +50,13 @@ export const stateSchema = z.object({
     + "which the dashboard button sets). \"pause\" or \"stop\". Cleared by the server when the "
     + "run finalizes (pause-status/stop-status).",
   ),
+  awaitingInput: z.enum(["gate", "phase"]).nullable().describe(
+    "Set by the AGENT in half-autonomous / manual mode when the run is waiting for the user to "
+    + "type `continue` in the chat before proceeding — \"gate\" (half-autonomous, after the tests) "
+    + "or \"phase\" (manual, after each phase except documentation). Display-only, no back channel: "
+    + "the dashboard shows a \"waiting for you\" screen; the user still continues via the chat. The "
+    + "agent sets it back to null when it proceeds. Never set in full-autonomous or for the docs phase.",
+  ),
   sessionId: z.string().nullable().describe(
     "CLAUDE_CODE_SESSION_ID of the live CLI run. Pushed by the skill at run start and again at "
     + "pause time; the dashboard Resume button uses it as the `claude --resume <id>` target. "

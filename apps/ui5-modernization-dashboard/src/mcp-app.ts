@@ -162,6 +162,7 @@ interface ModernizationState {
   stopRequested: boolean | null;
   pauseRequested: boolean | null;
   actionAck: "pause" | "stop" | null;
+  awaitingInput: "gate" | "phase" | null;
   sessionId: string | null;
   resumeRequested: boolean | null;
   resumeNeedsAttention: boolean | null;
@@ -1729,6 +1730,24 @@ function outcomeMessage(outcome: NonNullable<ModernizationState["lastOutcome"]>)
 function renderIdle(state: ModernizationState | null): void {
   showScreen("idle");
 
+  // Waiting for the user to continue (half-autonomous / manual). Reached from the
+  // running-branch redirect in applyState; takes priority over the other idle
+  // states. Display-only — the user continues by typing `continue` in the chat.
+  if (state?.awaitingInput) {
+    const atGate = state.awaitingInput === "gate";
+    setIdleMessage({
+      title: "Waiting for you",
+      subtitle: atGate
+        ? "Review the gate result, then type “continue” in the chat to proceed to the next phase."
+        : "Review this phase, then type “continue” in the chat to proceed to the next phase.",
+      variant: "warning",
+      illustration: "KeyTask",
+      headerIcon: "pause",
+      hint: false,
+    });
+    return;
+  }
+
   // State 7 — a general (non-connection) error reported in the state. Wired for a
   // future `status:"error"` / `state.error`; there is no server-side error status
   // yet, so this branch simply works once one lands. Distinct from state 6 below,
@@ -2011,6 +2030,15 @@ function applyState(raw: unknown) {
       || (state.overallProgress ?? 0) > 0;
     const notStartedYet = !anyPhaseActive && !hasProgress;
     if (notStartedYet) {
+      stopLiveTimer();
+      renderIdle(state);
+      lastStatus = state.status;
+      return;
+    }
+    // half-autonomous / manual: the agent is waiting for the user to type `continue`
+    // in the chat. Status is still "running", but show the idle-based waiting screen
+    // so the hold doesn't read as a hang. Same redirect pattern as notStartedYet.
+    if (state.awaitingInput) {
       stopLiveTimer();
       renderIdle(state);
       lastStatus = state.status;

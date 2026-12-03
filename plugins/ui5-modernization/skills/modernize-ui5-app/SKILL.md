@@ -1237,14 +1237,19 @@ Same long-blocker rule as Full autonomous: launch the test sub-agent in the **ba
 poll `get-status` (~2s) so a Stop or Pause click is honored mid-gate (`TaskStop` + Stopping-early
 resp. Pausing).
 
-Push result (completed or failed), then wait for user: "continue" / "skip phase" / "run tests" / "abort".
+Push result (completed or failed), then **mark the run as waiting for the user** so the dashboard
+shows the "waiting for you" screen instead of a stale "running": `push_status '{"awaitingInput":"gate"}'`.
+Then wait for user: "continue" / "skip phase" / "run tests" / "abort". When the user continues,
+clear it in the next phase-start push (`"awaitingInput":null` — see note below).
 
 ### Manual
 
 Skip tests entirely. Do NOT push `testing` state — go directly from the phase-completion push to the next phase.
 
 Print: `Phase {N} done. Files: {count}. Fixed: {count}. Deferred: {count}.`
-Wait for user "continue".
+**Mark the run as waiting** so the dashboard shows the "waiting for you" screen: `push_status '{"awaitingInput":"phase"}'` — after every phase **except the documentation phase** (Phase 6 has no wait). Then wait for user "continue"; clear it in the next phase-start push (`"awaitingInput":null`).
+
+> **Clearing `awaitingInput`:** whenever you proceed (the user typed "continue"), include `"awaitingInput":null` in the very next `push_status` (the next phase's start push) so the waiting screen goes away. Never set it in full-autonomous. Display-only — the user always continues via the chat, there is no dashboard button.
 
 ## Sub-Agent Prompt Template (Phases 1–5)
 
