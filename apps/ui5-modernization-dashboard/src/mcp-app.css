@@ -676,7 +676,7 @@ body.desktop .activity-body {
   flex-direction: column;
 }
 body.desktop .activity-scroll {
-  max-height: 260px;
+  max-height: 220px;
   overflow-y: auto;
 }
 body.desktop .activity-history-link { flex-shrink: 0; }

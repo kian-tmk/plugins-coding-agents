@@ -405,6 +405,17 @@ Der `modernize-ui5-app`-Skill (`SKILL.md`) orchestriert den gesamten Ablauf:
 > Neueste zuerst. Ein Eintrag pro nennenswerter Änderung. Format: `### JJJJ-MM-TT — Titel`,
 > darunter kurze Stichpunkte. Bei Code-Änderungen gern den Commit-Hash nennen.
 
+### 2026-12-03 — Kosmetische Feinarbeit nach dem End-to-End-Test
+
+Kleinere Korrekturen aus dem ersten vollständigen Desktop-Lauf (Commits `1514843`, `ce66cf6`, `bd4f919`). Rein Frontend, kein Server/Schema.
+
+- **Doku-Viewer-Fehler (`1514843`):** `openMarkdown` zeigt bei fehlgeschlagenem Laden jetzt den **echten Grund** aus dem `get-file`-Tool (z.B. „File not found: …") statt des generischen „Empty response" — plus den Dateipfad, damit der Nutzer die Datei selbst öffnen kann. (Der ursprünglich beobachtete „empty response" kam vom veralteten Desktop-Server-Prozess; Code war korrekt.)
+- **Idle-Höhe (`1514843`):** Desktop-Zielhöhe des Idle-Screens 480 → 430 (war leicht zu hoch).
+- **„Show full history"-Popup (`1514843`):** `.history-body` max-height `60vh` → `calc(95vh - 96px)` — das Popup nutzt jetzt ~95 % der Höhe statt ~50 %. Betrifft nur das History-Popup, nicht den Doku-Viewer.
+- **Completed-Screen eingerückt (`ce66cf6`):** `.completed-wrap` bekommt im Desktop `padding-left/right: 2.5%`, damit der gesamte Endscreen-Inhalt (Stats, Phasentabelle, Links) nicht die volle Panel-Breite einnimmt. Die Überschrift sitzt außerhalb des Wraps und bleibt full-width. Die frühere Tabellen-Sonderbreite (width:95%) entfiel zugunsten bündiger Einrückung.
+- **Phasen-Commits-Liste wächst (`bd4f919`):** Der Activity-Bereich hatte im Running-Screen zwei geschachtelte Scroll-Container — den gewollten äußeren `.activity-scroll` (feste Höhe) und die innere `#phase-commits`-Liste mit eigenem `max-height:160px`. Die feste Höhe der inneren Liste entfällt, sie wächst mit der Phasenzahl; der äußere Container bleibt der einzige Scroller. `overflow-y:auto` bleibt als Notfall-Fallback erhalten (nicht auf `hidden` gezwungen).
+- **Activity-Scroll-Höhe:** `.activity-scroll` max-height im Desktop 260 → 220 px, damit der Activity-Bereich in die Panel-Höhe passt und intern scrollt, statt den gesamten Body overflowen zu lassen.
+
 ### 2026-12-03 — Pause/Stop/Resume: Klick-Transparenz, Resume-Mehrfach-Spawn-Schutz, Paused-Abfrage
 
 Mehrere zusammenhängende UX-Fixes an der Stop/Pause/Resume-Steuerung (Commits `aeb32d7`, `d38002b`). Am echten Lauf getestet.
