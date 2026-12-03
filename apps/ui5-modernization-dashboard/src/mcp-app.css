@@ -654,19 +654,27 @@ body.desktop .stats-grid { gap: 10px; }
 body.desktop .stat-card-inner { padding: 8px 12px; }
 body.desktop .stat-value { font-size: 18px; }
 body.desktop .stat-icon { width: 0.8rem; height: 0.8rem; margin-bottom: 2px; }
-/* Activity card: the commit list is the only scrolling region. ui5-card slots its
-   content through a display:contents <slot> nested several unstyleable levels deep
-   (busy-indicator → card-inner → part=content → slot), so a flex:1 chain can't reach
-   the slotted body reliably. Instead cap the commit list with a plain max-height and
-   let it scroll internally — the other cards above are fixed-height in desktop mode,
-   so a constant cap keeps the whole screen inside the panel without the window
-   scrolling. 100vh is avoided on purpose: it is unreliable inside a nested iframe. */
-body.desktop .activity-card { overflow: hidden; }
-body.desktop .activity-body { overflow: hidden; }
-body.desktop .activity-body .phase-commits {
-  max-height: 150px;
+/* Activity card: header stays fixed (separate slotted ui5-card-header), the
+   middle (current activity + detail + git + commits) scrolls, "Show full history"
+   stays fixed at the bottom. ui5-card slots content through several unstyleable
+   shadow levels (part=root → busy-indicator → busy-root → slot), so a flex:1
+   chain from the CARD does NOT reach .activity-body — a height constraint set on
+   the card never propagates through the slot (measured). So we cannot rely on
+   flex to bound the scroll area; instead give .activity-scroll an explicit
+   max-height (same technique the old code used for the commit list, now applied
+   to the whole middle). The fixed value suits the 760px desktop dashboard iframe
+   (stepper + phase-info + stats take the space above). 100vh avoided on purpose:
+   unreliable inside a nested iframe. */
+body.desktop .activity-body {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+body.desktop .activity-scroll {
+  max-height: 260px;
   overflow-y: auto;
 }
+body.desktop .activity-history-link { flex-shrink: 0; }
 
 /* Completed screen: takes full iframe height, inner wrap scrolls */
 body.desktop #screen-completed {
