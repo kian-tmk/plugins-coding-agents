@@ -405,6 +405,16 @@ Der `modernize-ui5-app`-Skill (`SKILL.md`) orchestriert den gesamten Ablauf:
 > Neueste zuerst. Ein Eintrag pro nennenswerter Änderung. Format: `### JJJJ-MM-TT — Titel`,
 > darunter kurze Stichpunkte. Bei Code-Änderungen gern den Commit-Hash nennen.
 
+### 2026-12-03 — Pause/Stop/Resume: Klick-Transparenz, Resume-Mehrfach-Spawn-Schutz, Paused-Abfrage
+
+Mehrere zusammenhängende UX-Fixes an der Stop/Pause/Resume-Steuerung (Commits `aeb32d7`, `d38002b`). Am echten Lauf getestet.
+
+- **Ehrliches Agent-Ack (`actionAck`, `aeb32d7`):** Neues nullable Feld `actionAck` (`"pause"|"stop"`), das der **Agent** setzt, sobald er einen Stop/Pause-Request liest — das ehrliche „gesehen"-Signal, getrennt vom `*Requested`-Flag, das der Button setzt. Der Ack-Push ist jetzt **erster Schritt** beider Prozeduren (Stopping early / Pausing) im Skill, nicht nur in der Vorrede (die der Agent übersprang). Server löscht `actionAck` beim Finalisieren.
+- **Klick-Transparenz zweistufig (`d38002b`):** Beim Klick „Pause/Stop angefordert — gesendet…", sobald der Agent `actionAck` pusht „…vom Agenten bestätigt". Sichtbar im **Running-Screen** über ein neues `#dashboard-action-status` (vorher landete das Feedback im versteckten Completed-Element); `setActionStatus` schreibt beide.
+- **Resume-Mehrfach-Spawn-Schutz (`d38002b`):** Jeder Resume spawnt `claude --resume`. Client-Guard `resumeInFlight` (Button synchron sperren, poll-persistent) + **Server-Cooldown** in `resumeApp` (`RESUME_COOLDOWN_MS` 30 s, In-Memory) — alle Fenster teilen denselben Server-Prozess, daher blockiert ein Timestamp einen zweiten Spawn auch über mehrere Fenster. Synchroner Check vor jedem await; isolierter Logiktest: 2 gleichzeitige Calls → 1 Spawn.
+- **Paused-Screen Stop-Abfrage (`d38002b`):** „Stop run" zeigt jetzt dasselbe Bestätigungs-Popover wie der Header-Stop (vorher sofortiges Stoppen) und weist darauf hin, dass ein Stop aus der Pause **keine** Doku schreibt (ein pausierter Lauf hat noch keine; dafür resumen und aus dem laufenden Zustand stoppen).
+- **Poll-Persistenz-Fix (`d38002b`):** `setIdleMessage` leerte `#idle-action` bei jedem Poll und zerstörte den Paused-Aktionsblock (inkl. offenem Popover); neues `keepAction`-Flag lässt den selbstverwalteten Block in Ruhe.
+
 ### 2026-12-03 — Desktop-Widget: iframe-Höhen pro Screen, Browser-Idle, stabile Illustration, Scrollen
 
 Mehrere zusammenhängende UI-Fixes, damit Browser und Desktop-Widget denselben, konsistenten Stand haben. Py-Höhenwerte (480/760/260) sind am echten Desktop justierte Startwerte.
