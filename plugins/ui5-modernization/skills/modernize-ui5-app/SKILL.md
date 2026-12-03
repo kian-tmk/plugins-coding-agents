@@ -459,6 +459,10 @@ either is set, the user clicked that button — run the matching procedure **at 
 checkpoint**. Treat the two flags as co-equal: a pause is just as binding as a stop, only
 resumable. If both are somehow set, stop wins.
 
+**The moment you SEE a set flag, the matching procedure's first step is to acknowledge it**
+(`actionAck`) so the dashboard can tell the user their click was received — see step 1 of
+Stopping early / Pausing below. Then proceed to the rest of the procedure at the next checkpoint.
+
 - **Checkpoints** are the points where you already call `push_status`: phase start, after a
   sub-agent batch returns, before a commit, before a gate. At those points the tree is
   consistent (no half-applied edits), so it is safe to interrupt there. Do not abandon work in
@@ -612,35 +616,41 @@ The paths to hand back to the caller are `$PROJECT_PATH/MODERNIZATION-REPORT.md`
 specific, mandatory procedure — do NOT just end your turn, and do NOT call `reset-status` (that
 wipes the dashboard to idle and loses the stop context). Do exactly this, in order:
 
-1. **Stop all running sub-agents / background work immediately** with **`TaskStop`** (pass each
+1. **Acknowledge the request immediately** so the dashboard can tell the user their click landed
+   (it only knows the button was pressed, not that you read it). Fire-and-forget, do not block:
+   ```bash
+   push_status "{\"actionAck\":\"stop\"}"
+   ```
+2. **Stop all running sub-agents / background work immediately** with **`TaskStop`** (pass each
    running sub-agent's id/name). Do not wait for them to finish and do not launch new ones. This
    is the "stop at the next possible moment" the user expects — in flight work is cut, not left
    running in the background.
-2. Do **not** commit the current phase if you are mid-step — partial edits stay uncommitted on
+3. Do **not** commit the current phase if you are mid-step — partial edits stay uncommitted on
    the `workBranch`, which is fine: the user's original branch is the backup and the dashboard
    reset handles cleanup.
-3. **Run the Abbreviated documentation pass (early exit)** from above — a stop is *definitive*, so
+4. **Run the Abbreviated documentation pass (early exit)** from above — a stop is *definitive*, so
    the report and issues files must be written now or they are lost. This writes and commits the
    two doc files (only those two) on the `workBranch`, before the stop is finalized.
-4. **Push the doc paths so the stopped screen can link them.** The `stop-status` tool carries only
+5. **Push the doc paths so the stopped screen can link them.** The `stop-status` tool carries only
    `reason`/`note`, so push the paths via `update-status` *first*:
    ```bash
    push_status "{\"reportPath\":\"$PROJECT_PATH/MODERNIZATION-REPORT.md\",\"issuesPath\":\"$PROJECT_PATH/MODERNIZATION-ISSUES.md\"}"
    ```
-5. Call the **`stop-status`** MCP tool with:
+6. Call the **`stop-status`** MCP tool with:
    - `reason`: a short label shown in the subtitle (e.g. `"Stopped by user"`).
    - `note`: 1–3 sentences of plain prose describing the state at stop time — which phase was active, whether changes were committed or are still uncommitted on the work branch, and what phases were not started. This text is shown verbatim below the phase summary in the dashboard. Example: `"The run was stopped during Phase 1 (Mechanical Baseline). The autofix resolved 12 findings but the phase had not yet committed — the changes are on the work branch as uncommitted edits. Phases 2–6 were not started."`
    This sets `status:"stopped"` while preserving remaining findings, completed phases and deferred issues, so the dashboard shows the "Modernization Stopped" end screen with that data — and the reset button (because `originalBranch`/`workBranch` are already in the state).
-6. Tell the user the run is stopped, which branch the work is on (`workBranch`), and that they can reset to `originalBranch` from the dashboard or by asking you.
+7. Tell the user the run is stopped, which branch the work is on (`workBranch`), and that they can reset to `originalBranch` from the dashboard or by asking you.
 
 Never push `status:"completed"` or `status:"idle"` for a user stop. It is fire-and-forget like the other pushes.
 
 **Pausing (user asks to pause, OR `pauseRequested:true` seen in an `update-status` return):** A pause is a *resumable* hold — unlike a stop, the run is meant to continue later from exactly here. **A pause writes no documentation** — it would only be overwritten when the resumed run reaches the real Phase 6, and a paused run is not a finished one. If the user actually wants to end the run (not continue it), use the **Stopping early** procedure instead — that one writes the report and issues files. Do this, in order:
 
-1. **Reach a safe checkpoint first.** Same checkpoints as a stop (phase start, after a sub-agent batch returns, before a commit, before a gate) — the tree must be consistent (no half-applied edits). If a long step is in flight, finish the current atomic step or `TaskStop` the background sub-agent at the checkpoint; do not abandon a half-written file.
-2. **Push `sessionId` so the dashboard can reopen this exact chat.** Call `update-status` with `{"sessionId":"<value of $CLAUDE_CODE_SESSION_ID>"}` (also in `${TMPDIR:-/tmp}/ui5-modernization-session.txt` from Step 4). The dashboard Resume button runs `claude --resume <sessionId>` against it.
-3. **Call the `pause-status` MCP tool.** This sets `status:"paused"` and clears `pauseRequested`. All progress (phases, findings, branch) is preserved.
-4. **Tell the user the run is paused and how to resume, then end the session.** Say: *"Paused at <phase/step>. Click **Resume** on the dashboard to continue this same run — it will reopen this chat in a terminal."* Then **exit the Claude Code process** (end the session, not just the turn). Exiting matters: the dashboard's Resume uses `claude --resume <sessionId>`, which re-attaches to this one transcript only if the original process has exited — a still-running process would make `--resume` fork a *copy* instead. (If the user is in a context where they prefer to keep typing, they can simply continue in the chat instead of exiting; but for the one-click dashboard Resume to work cleanly, exit here.)
+1. **Acknowledge the request immediately** so the dashboard can tell the user their click landed. Fire-and-forget, do not block: `push_status "{\"actionAck\":\"pause\"}"`.
+2. **Reach a safe checkpoint first.** Same checkpoints as a stop (phase start, after a sub-agent batch returns, before a commit, before a gate) — the tree must be consistent (no half-applied edits). If a long step is in flight, finish the current atomic step or `TaskStop` the background sub-agent at the checkpoint; do not abandon a half-written file.
+3. **Push `sessionId` so the dashboard can reopen this exact chat.** Call `update-status` with `{"sessionId":"<value of $CLAUDE_CODE_SESSION_ID>"}` (also in `${TMPDIR:-/tmp}/ui5-modernization-session.txt` from Step 4). The dashboard Resume button runs `claude --resume <sessionId>` against it.
+4. **Call the `pause-status` MCP tool.** This sets `status:"paused"` and clears `pauseRequested`. All progress (phases, findings, branch) is preserved.
+5. **Tell the user the run is paused and how to resume, then end the session.** Say: *"Paused at <phase/step>. Click **Resume** on the dashboard to continue this same run — it will reopen this chat in a terminal."* Then **exit the Claude Code process** (end the session, not just the turn). Exiting matters: the dashboard's Resume uses `claude --resume <sessionId>`, which re-attaches to this one transcript only if the original process has exited — a still-running process would make `--resume` fork a *copy* instead. (If the user is in a context where they prefer to keep typing, they can simply continue in the chat instead of exiting; but for the one-click dashboard Resume to work cleanly, exit here.)
 
 **Resuming (dashboard Resume button, via `claude --resume`):** When you are started by a resume, you are continuing a paused run — do NOT start fresh and do NOT re-run preflight. First actions, in order:
 
