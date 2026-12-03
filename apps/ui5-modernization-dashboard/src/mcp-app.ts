@@ -294,7 +294,7 @@ async function toggleFullscreen() {
 // (mcp-app.css) covers the case where the host still gives less. Px values are
 // starting points, tuned by trying them in the real Desktop widget.
 const SCREEN_HEIGHTS: Record<"idle" | "dashboard" | "completed", number> = {
-  idle: 480,
+  idle: 430,
   dashboard: 760,
   completed: 760,
 };
@@ -2132,10 +2132,17 @@ async function openMarkdown(filePath: string, title: string) {
     // Claude Desktop: call get-file tool via MCP
     const result = await app.callServerTool({ name: "get-file", arguments: { path: filePath } }) as any;
     const content: string = result?.structuredContent?.content ?? "";
-    if (!content) throw new Error("Empty response");
+    if (!content) {
+      // Surface the real reason from the tool (e.g. "File not found: …") instead of
+      // a generic "empty response", and fall back to showing the path so the user
+      // can open the file themselves.
+      const reason: string = result?.content?.[0]?.text || "the file could not be read";
+      throw new Error(reason);
+    }
     mdBody.innerHTML = await marked.parse(content) as string;
   } catch (err) {
-    mdBody.innerHTML = `<div class="md-error">Could not load file.<br><small>${String(err)}</small></div>`;
+    mdBody.innerHTML = `<div class="md-error">Could not load the file.<br><small>${escapeHtml(String(err))}</small>`
+      + `<br><small>You can open it directly: <code>${escapeHtml(filePath)}</code></small></div>`;
   }
 }
 
