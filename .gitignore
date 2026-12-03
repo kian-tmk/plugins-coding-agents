@@ -51,3 +51,6 @@ jspm_packages/
 
 # Temporary files
 /tmp/
+
+# Local exploration / scratch projects (not part of the shipped plugin)
+apps/_explorations/
