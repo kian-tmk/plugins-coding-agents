@@ -328,7 +328,7 @@ body:not(.desktop) .screen#screen-idle { flex: 1; }
 .activity-history-link:hover { opacity: 0.8; }
 
 /* Activity-history popup (reuses .md-overlay/.md-panel/.md-header). */
-.history-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow-y: auto; }
+.history-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; max-height: calc(95vh - 96px); overflow-y: auto; }
 .history-empty { font-size: 12px; color: var(--sapContent_LabelColor, var(--text-muted)); }
 .history-entry { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
 .history-entry:last-child { border-bottom: none; }
@@ -417,6 +417,9 @@ body:not(.desktop) .screen#screen-idle { flex: 1; }
 
 /* Phase summary table cell accents */
 .phase-table { padding-inline: 0.75rem; box-sizing: border-box; }
+/* Desktop widget only: give the phase table a small inset so it doesn't span the
+   full panel width. Browser keeps the full completed-wrap width. */
+body.desktop .phase-table { width: 95%; margin: 0 auto; }
 /* Suppress the table's trailing footer border on the last row (the last phase has
    no gate row after it, so the border would otherwise dangle below Phase 6). */
 .phase-table ui5-table-row:last-of-type { border-bottom: none; }
