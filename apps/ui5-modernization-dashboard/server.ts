@@ -348,6 +348,15 @@ const SESSION_ID_RE = /^[A-Za-z0-9-]{1,128}$/;
 //
 // CLI/standalone only: a sandboxed Desktop widget cannot open a terminal, so the UI guards
 // this behind standaloneMode and never reaches here in that case.
+//
+// Multi-window guard: every localhost:3001 window hits THIS one server process, so a single
+// in-memory timestamp blocks a second spawn across windows (the client-side resumeInFlight only
+// guards one window). Each resume spawns a real `claude --resume` process; two near-simultaneous
+// clicks (two tabs) would otherwise both pass the status check and spawn two competing runs. A
+// timestamp is self-resetting — after the cooldown a legitimate later resume is allowed again.
+const RESUME_COOLDOWN_MS = 30000;
+let lastResumeSpawnAt = 0;
+
 export async function resumeApp(
   { stateFile = STATE_FILE }: { stateFile?: string } = {},
 ): Promise<ResumeAppResult> {
@@ -358,6 +367,14 @@ export async function resumeApp(
 
   if (status !== "paused") {
     return { ok: false, message: "Nothing to resume: the run is not paused." };
+  }
+  // Reject a second spawn from another window within the cooldown (synchronous — no await
+  // between this check and the lastResumeSpawnAt set below, so two calls can't both pass).
+  if (Date.now() - lastResumeSpawnAt < RESUME_COOLDOWN_MS) {
+    return {
+      ok: false,
+      message: "A resume was just triggered — give the terminal a moment to come up before trying again.",
+    };
   }
   if (process.platform !== "darwin") {
     return {
@@ -394,9 +411,13 @@ export async function resumeApp(
   // Embed that command into an AppleScript string (escape backslashes and double quotes).
   const appleScript = `tell application "Terminal"\nactivate\ndo script "${appleScriptEscape(shellCommand)}"\nend tell`;
 
+  // Claim the spawn slot synchronously, right before the spawn, so a second call
+  // (another window) in the same burst is rejected by the cooldown check above.
+  lastResumeSpawnAt = Date.now();
   try {
     await execFileAsync("osascript", ["-e", appleScript], { timeout: 10000 });
   } catch (error) {
+    lastResumeSpawnAt = 0; // spawn failed — allow an immediate legitimate retry
     return { ok: false, message: `Cannot resume: failed to open a terminal (${(error as Error).message}).` };
   }
 
@@ -653,7 +674,7 @@ export function createServer({ enableDesktopSetup = false, stateFile = STATE_FIL
     async (args: { reason?: string; note?: string }): Promise<CallToolResult> => {
       // Keep stopRequested true for consistency: the agent (or a reloaded UI) should
       // see a single coherent "the user asked to stop" signal alongside the terminal state.
-      const merged = await writeState(stateFile, { status: "stopped", stopReason: args.reason ?? null, stopNote: args.note ?? null, stopRequested: true });
+      const merged = await writeState(stateFile, { status: "stopped", stopReason: args.reason ?? null, stopNote: args.note ?? null, stopRequested: true, actionAck: null });
       return {
         content: [{ type: "text", text: `Modernization stopped${args.reason ? `: ${args.reason}` : ""}.` }],
         structuredContent: merged,
@@ -702,7 +723,7 @@ export function createServer({ enableDesktopSetup = false, stateFile = STATE_FIL
       outputSchema: stateSchema,
     },
     async (): Promise<CallToolResult> => {
-      const merged = await writeState(stateFile, { status: "paused", pauseRequested: null });
+      const merged = await writeState(stateFile, { status: "paused", pauseRequested: null, actionAck: null });
       return {
         content: [{ type: "text", text: "Modernization paused — resume or stop from the dashboard." }],
         structuredContent: merged,
