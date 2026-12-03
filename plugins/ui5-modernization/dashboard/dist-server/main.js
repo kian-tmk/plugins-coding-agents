@@ -61471,6 +61471,9 @@ var stateSchema = external_exports.object({
   pauseRequested: external_exports.boolean().nullable().describe(
     'Set true by the dashboard Pause button (request-pause) while the run is still running. The agent reads it back from update-status and pauses at the next checkpoint, then calls pause-status (status:"paused"). A pure signal \u2014 it does not change `status` on its own.'
   ),
+  actionAck: external_exports.enum(["pause", "stop"]).nullable().describe(
+    'Set by the AGENT (not the dashboard) the moment it reads a pending stopRequested/pauseRequested in an update-status/get-status return \u2014 the honest "I have seen your request" signal the dashboard shows as confirmation (distinct from the *Requested flags, which the dashboard button sets). "pause" or "stop". Cleared by the server when the run finalizes (pause-status/stop-status).'
+  ),
   sessionId: external_exports.string().nullable().describe(
     "CLAUDE_CODE_SESSION_ID of the live CLI run. Pushed by the skill at run start and again at pause time; the dashboard Resume button uses it as the `claude --resume <id>` target. Never the messaging token \u2014 only the session id."
   ),
@@ -61598,7 +61601,7 @@ var SERVER_FILE = fileURLToPath(import.meta.url);
 var PROJECT_DIR = SERVER_FILE.endsWith(".ts") ? path2.dirname(SERVER_FILE) : path2.resolve(path2.dirname(SERVER_FILE), "..");
 var DIST_DIR = path2.join(PROJECT_DIR, "dist");
 var resourceUri = "ui://ui5-modernization/mcp-app.html";
-var SERVER_BUILD = true ? "f56cacb \xB7 2026-12-03T10:09" : "dev";
+var SERVER_BUILD = true ? "d38002b \xB7 2026-12-03T13:29" : "dev";
 async function writeState2(stateFile, patch) {
   const existing = await readState(stateFile) ?? {};
   const resuming = patch.status === "running" && existing.status === "paused";
@@ -61797,6 +61800,8 @@ async function mergeApp({ stateFile = STATE_FILE } = {}) {
 }
 var RESUME_PROMPT = 'Resume the UI5 modernization. Read ~/.ui5-modernization-dashboard/state.json for the current run state (currentPhase, phases, originalBranch, workBranch, sessionId, verificationMode) and read the branch/session temp files to restore your shell variables. Push status:"running" via the update-status tool to clear the paused state, then continue the modernize-ui5-app workflow from the current phase. Apply the same verificationMode as before without re-asking the user.';
 var SESSION_ID_RE = /^[A-Za-z0-9-]{1,128}$/;
+var RESUME_COOLDOWN_MS = 3e4;
+var lastResumeSpawnAt = 0;
 async function resumeApp({ stateFile = STATE_FILE } = {}) {
   const state = await readState(stateFile) ?? {};
   const status = state.status;
@@ -61804,6 +61809,12 @@ async function resumeApp({ stateFile = STATE_FILE } = {}) {
   const sessionId = state.sessionId ?? process.env.CLAUDE_CODE_SESSION_ID;
   if (status !== "paused") {
     return { ok: false, message: "Nothing to resume: the run is not paused." };
+  }
+  if (Date.now() - lastResumeSpawnAt < RESUME_COOLDOWN_MS) {
+    return {
+      ok: false,
+      message: "A resume was just triggered \u2014 give the terminal a moment to come up before trying again."
+    };
   }
   if (process.platform !== "darwin") {
     return {
@@ -61832,9 +61843,11 @@ async function resumeApp({ stateFile = STATE_FILE } = {}) {
 activate
 do script "${appleScriptEscape(shellCommand)}"
 end tell`;
+  lastResumeSpawnAt = Date.now();
   try {
     await execFileAsync("osascript", ["-e", appleScript], { timeout: 1e4 });
   } catch (error62) {
+    lastResumeSpawnAt = 0;
     return { ok: false, message: `Cannot resume: failed to open a terminal (${error62.message}).` };
   }
   const latest = await readState(stateFile) ?? {};
@@ -62037,7 +62050,7 @@ function createServer({ enableDesktopSetup = false, stateFile = STATE_FILE } = {
       outputSchema: stateSchema
     },
     async (args) => {
-      const merged = await writeState2(stateFile, { status: "stopped", stopReason: args.reason ?? null, stopNote: args.note ?? null, stopRequested: true });
+      const merged = await writeState2(stateFile, { status: "stopped", stopReason: args.reason ?? null, stopNote: args.note ?? null, stopRequested: true, actionAck: null });
       return {
         content: [{ type: "text", text: `Modernization stopped${args.reason ? `: ${args.reason}` : ""}.` }],
         structuredContent: merged
@@ -62069,7 +62082,7 @@ function createServer({ enableDesktopSetup = false, stateFile = STATE_FILE } = {
       outputSchema: stateSchema
     },
     async () => {
-      const merged = await writeState2(stateFile, { status: "paused", pauseRequested: null });
+      const merged = await writeState2(stateFile, { status: "paused", pauseRequested: null, actionAck: null });
       return {
         content: [{ type: "text", text: "Modernization paused \u2014 resume or stop from the dashboard." }],
         structuredContent: merged
