@@ -31,12 +31,12 @@ body {
 .screen { display: flex; flex-direction: column; }
 .screen.hidden { display: none !important; }
 
-/* Scroll fallback: sendSizeChanged({height}) is a request the Desktop host may
-   cap or ignore, so when the panel is shorter than the content the visible
-   screen scrolls instead of clipping (phase table / current actions stay
-   reachable). 100vh inside the iframe = the host-granted height (html/body are
-   set to height:100% on the Desktop connect path). Harmless in the browser. */
-.screen { max-height: 100vh; overflow-y: auto; }
+/* NOTE: the per-screen scroll fallback lives in the DESKTOP ruleset only
+   (body.desktop .screen, below). In the browser the WINDOW scrolls natively —
+   adding overflow-y:auto to .screen here created a second, inner scroll
+   container nested inside the already-scrollable document, which fought the
+   window scroll and made scrolling feel janky/"stuttery". The browser needs no
+   fallback: there is no fixed-height iframe to clip against. */
 
 /* ── Idle ── */
 /* Center the (small) idle content within the available height WITHOUT forcing a
@@ -620,6 +620,14 @@ body.desktop .app {
   display: flex;
   flex-direction: column;
 }
+
+/* Desktop-only scroll safety net: the flex:1 layout fills exactly the iframe
+   height the host grants, so normally nothing overflows. But if the host grants
+   LESS than the per-screen height we requested, the screen would clip; allow it
+   to scroll instead. No max-height here — .app height:100% + flex:1 already bound
+   it; adding max-height:100vh is what created the janky double-scroll in the
+   browser, so it stays out, and this rule is scoped to body.desktop only. */
+body.desktop .screen { overflow-y: auto; }
 
 /* Idle: center vertically within iframe */
 body.desktop .idle-wrap { min-height: 0; flex: 1; }
