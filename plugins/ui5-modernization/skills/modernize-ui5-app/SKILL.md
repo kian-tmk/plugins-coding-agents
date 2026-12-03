@@ -77,7 +77,7 @@ If not installed, tell user to run `npm install --save-dev @ui5/linter` and stop
 
 ### Non-interactive mode
 
-If the prompt contains "Do not ask for confirmation" or similar: skip mode selection, skip gates, skip commits, skip documentation. Execute phases 1–5 sequentially without pausing.
+If the prompt contains "Do not ask for confirmation" or similar: skip mode selection, skip gates, skip commits, skip documentation. Execute phases 1–5 sequentially without pausing. (Skipping documentation is intentional here — a non-interactive run has no dashboard to push paths to, and makes no commits. This is the one path where the artifacts are deliberately not written; the early-exit doc pass does not apply.)
 
 ### Ask the user once: which verification mode?
 
@@ -444,64 +444,169 @@ Fall back to a plain `currentActivity` string only for trivial one-liners with n
 anything the user would want to follow — sub-agent fan-out, multi-file steps, batch results —
 use `activityEvent` with bullets.
 
-### Checking for a stop request (dashboard Stop button)
+### Checking for a stop or pause request (dashboard Stop / Pause buttons)
 
-The dashboard has a **Stop button** in the header. Clicking it does **not** stop the run by
-itself — the agent (you) can't be interrupted mid-task from outside. Instead the button sets
-`stopRequested:true` in the dashboard state and leaves `status:"running"`. You learn about it
-because **every `update-status` call returns the merged state** as its result: after each
-push, check whether the returned object has `stopRequested === true` (or `status === "stopped"`,
-if a REST backup finalized it). If it does, the user clicked Stop — run the **Stopping early**
-procedure below **at the next checkpoint**.
+The dashboard has a **Stop button** and a **Pause button** in the header. Clicking either does
+**not** interrupt the run by itself — the agent (you) can't be interrupted mid-task from outside.
+Instead the button sets a flag in the dashboard state and leaves `status:"running"`:
+- **Stop** → `stopRequested:true` → run the **Stopping early** procedure (definitive end).
+- **Pause** → `pauseRequested:true` → run the **Pausing** procedure (resumable hold).
+
+You learn about **both** flags the same way: **every `update-status` call returns the merged
+state** as its result. After each push, check the returned object for `stopRequested === true`
+(or `status === "stopped"`) **and** `pauseRequested === true` (or `status === "paused"`). If
+either is set, the user clicked that button — run the matching procedure **at the next
+checkpoint**. Treat the two flags as co-equal: a pause is just as binding as a stop, only
+resumable. If both are somehow set, stop wins.
 
 - **Checkpoints** are the points where you already call `push_status`: phase start, after a
   sub-agent batch returns, before a commit, before a gate. At those points the tree is
-  consistent (no half-applied edits), so it is safe to stop there. Do not abandon work in the
-  middle of a single file edit — finish the current atomic step, then stop.
+  consistent (no half-applied edits), so it is safe to interrupt there. Do not abandon work in
+  the middle of a single file edit — finish the current atomic step, then stop/pause.
+- **Check BOTH flags at every checkpoint — especially at each phase boundary before starting the
+  next phase.** This boundary is where a pause most easily slips through: if you finish a phase
+  and start the next one without re-checking, a `pauseRequested` that arrived mid-phase stays up
+  and the next phase runs anyway (the bug this guards against). Before pushing the next phase's
+  `currentPhase`/`status:"running"`, inspect the **return value of your last push** (or a fresh
+  `get-status`): if `pauseRequested`/`stopRequested` is set, do NOT start the next phase — run the
+  Pausing / Stopping-early procedure instead.
 - This check is essentially free and only matters when a dashboard is attached. In
-  **non-interactive mode** or when `DASHBOARD=false` there is no button, so `stopRequested`
-  never appears — the check simply never fires.
+  **non-interactive mode** or when `DASHBOARD=false` there are no buttons, so neither flag ever
+  appears — the check simply never fires.
 
 #### The blocking problem — long steps must poll, not block
 
 A foreground sub-agent (`modernize-test-starter`, a verification-gate test run) **blocks you
-completely** while it runs: you make no tool calls, so you cannot see `stopRequested` until it
-returns — which can be minutes. An external Stop click **cannot** interrupt a blocked turn
-(there is no supported IPC for that). So for the **long-running steps** below, run the
-**stoppable wait** pattern so a Stop click is honored within ~1-3s:
+completely** while it runs: you make no tool calls, so you cannot see `stopRequested` /
+`pauseRequested` until it returns — which can be minutes. An external Stop/Pause click **cannot**
+interrupt a blocked turn (there is no supported IPC for that). So for the **long-running steps**
+below, run the **stoppable wait** pattern so a Stop **or Pause** click is honored within ~1-3s:
 
 1. **Delegate the whole step to a background sub-agent — then actually wait.** Launch the
    `modernize-test-starter` / test-gate work as a **background** Agent task and capture its id.
    **Do NOT also do that step's work yourself in the foreground.** If you start the background
    task and then keep reading/writing/committing the same files yourself, there is no idle
-   window to interrupt and the Stop click is useless — exactly the bug this pattern prevents.
-   Hand the step off completely; your only job now is to watch for completion or a stop.
+   window to interrupt and the click is useless — exactly the bug this pattern prevents.
+   Hand the step off completely; your only job now is to watch for completion or an interrupt.
 
-2. **Arm a `Monitor` on the stop flag before you wait.** The dashboard state lives at
+2. **Arm a `Monitor` on both interrupt flags before you wait.** The dashboard state lives at
    `~/.ui5-modernization-dashboard/state.json`. Start a `Monitor` that emits a line the moment
-   the flag flips, e.g.:
+   **either** flag flips, e.g.:
 
    ```bash
-   until grep -q '"stopRequested"[[:space:]]*:[[:space:]]*true' ~/.ui5-modernization-dashboard/state.json 2>/dev/null; do sleep 1; done; echo STOP_REQUESTED
+   until grep -qE '"(stop|pause)Requested"[[:space:]]*:[[:space:]]*true' ~/.ui5-modernization-dashboard/state.json 2>/dev/null; do sleep 1; done; echo INTERRUPT_REQUESTED
    ```
 
    This wakes you within ~1s of the click without busy-looping. You are also woken when the
    background task finishes (the harness notifies you). So you resume on **either** event:
    - **Background task finished first** → cancel the Monitor (`TaskStop` its id), push the
      "returned" status, continue the workflow normally.
-   - **Monitor fired `STOP_REQUESTED` first** → **stop now**: `TaskStop` the background
-     sub-agent, then run the **Stopping early** procedure below (it finalizes with
-     `stop-status`). Do not wait for the task to end on its own.
+   - **Monitor fired `INTERRUPT_REQUESTED` first** → read the state once to see which flag is set
+     (`grep -E '"(stop|pause)Requested"' ~/.ui5-modernization-dashboard/state.json`), then act
+     now: `TaskStop` the background sub-agent and run the matching procedure —
+     `stopRequested` → **Stopping early**; `pauseRequested` → **Pausing**. Do not wait for the
+     task to end on its own.
 
 3. If you cannot use `Monitor`, fall back to an explicit poll loop: repeatedly call
-   **`get-status`** (read-only, ~2s apart) and check `stopRequested`, re-issuing the check after
-   each wait — a **single** `get-status` right after launch is NOT enough (that was the original
-   bug). Never push `update-status` on every tick; only when something changes.
+   **`get-status`** (read-only, ~2s apart) and check **both** `stopRequested` and `pauseRequested`,
+   re-issuing the check after each wait — a **single** `get-status` right after launch is NOT
+   enough (that was the original bug). Never push `update-status` on every tick; only when
+   something changes.
 
 This pattern is **required** for the long blockers explicitly marked below (Phase 1 test
 starter; every verification gate) and nowhere else. The short parallel fix batches (Phases 3/4)
-return quickly, so the plain between-batches checkpoint check is enough there — leave them
-foreground. When `DASHBOARD=false` / non-interactive, skip the Monitor and just run the step.
+return quickly, so the plain between-batches checkpoint check (both flags) is enough there — leave
+them foreground. When `DASHBOARD=false` / non-interactive, skip the Monitor and just run the step.
+
+### Abbreviated documentation pass (early exit)
+
+A reusable sub-procedure. Run it **before** finalizing any *definitive* early exit (the stop
+procedure below, and the context-low case) so `MODERNIZATION-REPORT.md` and
+`MODERNIZATION-ISSUES.md` are never lost. It writes both artifacts at the **reached partial
+state**, commits only those two files, and returns the paths — it does **not** push a status
+itself (the caller does that). It is fire-and-forget: a failed write or commit must never block
+the finalization.
+
+**Derive the numbers from `$PHASES_JSON`, never from `$FIXED_TOTAL`/`$DEFERRED_JSON`** — those two
+are only constructed at normal completion and are **not set** at an early exit. `$PHASES_JSON` is
+always current and is the source of truth; `$BASELINE_COUNT` and the linter files
+(`${TMPDIR:-/tmp}/ui5-linter-baseline.txt`, `ui5-linter-post-autofix.txt`) are the other inputs.
+
+```bash
+# Derive resolved/remaining and a per-phase stats breakdown from the reliable $PHASES_JSON.
+# Phases not yet 'completed' are emitted as "not run" so the table is honest about the partial state.
+DOC_STATS=$(echo "$PHASES_JSON" | BASELINE_COUNT="$BASELINE_COUNT" python3 -c "
+import json, sys, os
+phases = json.load(sys.stdin)
+baseline = int(os.environ.get('BASELINE_COUNT') or 0)
+last_after = None
+rows = []
+for p in phases:
+    if p.get('id') == 6:  # documentation phase has no findings row
+        continue
+    if p.get('status') == 'completed' and p.get('findingsAfter') is not None:
+        last_after = p['findingsAfter']
+        rows.append(f\"| After Phase {p['id']} ({p.get('name','')}) | n/a | n/a | {p['findingsAfter']} |\")
+    else:
+        rows.append(f\"| After Phase {p['id']} ({p.get('name','')}) | — | — | not run |\")
+resolved = (baseline - last_after) if last_after is not None else 0
+remaining = last_after if last_after is not None else baseline
+pct = round(resolved * 100 / baseline) if baseline else 0
+print(json.dumps({'resolved': resolved, 'remaining': remaining, 'pct': pct, 'rows': rows}))
+")
+```
+
+Then, using the templates in `references/documentation-templates.md`:
+- **MODERNIZATION-REPORT.md** — fill the statistics table (columns `Phase | Errors | Warnings |
+  Total`) with a `Baseline | n/a | n/a | $BASELINE_COUNT` row followed by the `rows` from
+  `$DOC_STATS`. `$PHASES_JSON` only carries a single `findingsAfter` total per phase, not an
+  error/warning split, so put the total in the Total column and `n/a` in Errors/Warnings for
+  completed phases, `not run` for phases that never ran — do **not** invent an error/warning
+  breakdown. Fill the Improvement section from `resolved`/`remaining`/`pct`, and in **Next Steps**
+  state plainly that the run was ended early, which phase was the last completed, and that the
+  remaining phases were not run.
+- **MODERNIZATION-ISSUES.md** — from whatever has already been accumulated in that file during the
+  run plus the deferred findings you know about; if none, write the template with
+  `Total unfixable issues: 0`.
+
+**Record what the run actually did, not just the counts.** A reader of a partial report needs to
+know *what work happened* before the stop — which skills ran, which files changed, what each
+sub-agent accomplished — not only "21 findings resolved". That narrative already exists in the
+dashboard's `activityHistory` (each entry has a `text` and a `detail[]` list). Read it from the
+state file and turn it into a **Work performed** section in the report:
+
+```bash
+# The activityHistory is the running log of what each phase/sub-agent did (text + detail bullets).
+DOC_WORKLOG=$(python3 -c "
+import json
+try:
+    s = json.load(open('$HOME/.ui5-modernization-dashboard/state.json'))
+except Exception:
+    s = {}
+ah = s.get('activityHistory') or []
+lines = []
+for e in reversed(ah):  # activityHistory is newest-first; print oldest-first for a timeline
+    lines.append(f\"- {e.get('text','')}\")
+    for d in (e.get('detail') or []):
+        lines.append(f\"  - {d}\")
+print('\n'.join(lines))
+")
+```
+
+Add a `## Work performed` section to the report (before Next Steps) containing `$DOC_WORKLOG` — a
+chronological list of what each phase and sub-agent did. If `$DOC_WORKLOG` is empty (no history
+pushed), fall back to a one-line summary derived from `$PHASES_JSON` (which phases reached
+`completed` and their commit messages) rather than omitting the section.
+
+Commit only the two doc files (never `git add -A` — uncommitted phase edits must stay untouched):
+
+```bash
+git add MODERNIZATION-REPORT.md MODERNIZATION-ISSUES.md \
+  && git commit -m "docs: add partial modernization report (early exit)" || true
+```
+
+The paths to hand back to the caller are `$PROJECT_PATH/MODERNIZATION-REPORT.md` and
+`$PROJECT_PATH/MODERNIZATION-ISSUES.md`.
 
 **Stopping early (user asks to stop/abort mid-run, OR `stopRequested:true` seen):** This is a
 specific, mandatory procedure — do NOT just end your turn, and do NOT call `reset-status` (that
@@ -514,15 +619,23 @@ wipes the dashboard to idle and loses the stop context). Do exactly this, in ord
 2. Do **not** commit the current phase if you are mid-step — partial edits stay uncommitted on
    the `workBranch`, which is fine: the user's original branch is the backup and the dashboard
    reset handles cleanup.
-3. Call the **`stop-status`** MCP tool with:
+3. **Run the Abbreviated documentation pass (early exit)** from above — a stop is *definitive*, so
+   the report and issues files must be written now or they are lost. This writes and commits the
+   two doc files (only those two) on the `workBranch`, before the stop is finalized.
+4. **Push the doc paths so the stopped screen can link them.** The `stop-status` tool carries only
+   `reason`/`note`, so push the paths via `update-status` *first*:
+   ```bash
+   push_status "{\"reportPath\":\"$PROJECT_PATH/MODERNIZATION-REPORT.md\",\"issuesPath\":\"$PROJECT_PATH/MODERNIZATION-ISSUES.md\"}"
+   ```
+5. Call the **`stop-status`** MCP tool with:
    - `reason`: a short label shown in the subtitle (e.g. `"Stopped by user"`).
    - `note`: 1–3 sentences of plain prose describing the state at stop time — which phase was active, whether changes were committed or are still uncommitted on the work branch, and what phases were not started. This text is shown verbatim below the phase summary in the dashboard. Example: `"The run was stopped during Phase 1 (Mechanical Baseline). The autofix resolved 12 findings but the phase had not yet committed — the changes are on the work branch as uncommitted edits. Phases 2–6 were not started."`
    This sets `status:"stopped"` while preserving remaining findings, completed phases and deferred issues, so the dashboard shows the "Modernization Stopped" end screen with that data — and the reset button (because `originalBranch`/`workBranch` are already in the state).
-4. Tell the user the run is stopped, which branch the work is on (`workBranch`), and that they can reset to `originalBranch` from the dashboard or by asking you.
+6. Tell the user the run is stopped, which branch the work is on (`workBranch`), and that they can reset to `originalBranch` from the dashboard or by asking you.
 
 Never push `status:"completed"` or `status:"idle"` for a user stop. It is fire-and-forget like the other pushes.
 
-**Pausing (user asks to pause, OR `pauseRequested:true` seen in an `update-status` return):** A pause is a *resumable* hold — unlike a stop, the run is meant to continue later from exactly here. Do this, in order:
+**Pausing (user asks to pause, OR `pauseRequested:true` seen in an `update-status` return):** A pause is a *resumable* hold — unlike a stop, the run is meant to continue later from exactly here. **A pause writes no documentation** — it would only be overwritten when the resumed run reaches the real Phase 6, and a paused run is not a finished one. If the user actually wants to end the run (not continue it), use the **Stopping early** procedure instead — that one writes the report and issues files. Do this, in order:
 
 1. **Reach a safe checkpoint first.** Same checkpoints as a stop (phase start, after a sub-agent batch returns, before a commit, before a gate) — the tree must be consistent (no half-applied edits). If a long step is in flight, finish the current atomic step or `TaskStop` the background sub-agent at the checkpoint; do not abandon a half-written file.
 2. **Push `sessionId` so the dashboard can reopen this exact chat.** Call `update-status` with `{"sessionId":"<value of $CLAUDE_CODE_SESSION_ID>"}` (also in `${TMPDIR:-/tmp}/ui5-modernization-session.txt` from Step 4). The dashboard Resume button runs `claude --resume <sessionId>` against it.
@@ -685,12 +798,20 @@ push_status "{\"status\":\"running\",\"currentPhase\":1,\"currentActivity\":\"Mo
 Launch sub-agent with `modernize-test-starter`. Use custom prompt instructing it to: read the skill, run Phase 0 detection completely before changes, follow ALL phases, verify against the 14-item Completion Checklist.
 
 **This is a long blocker — use the stoppable wait pattern** ("The blocking problem" above): launch
-the `modernize-test-starter` sub-agent in the **background**, arm the stop-flag `Monitor`, and wait
-for whichever comes first (task done → continue; stop → `TaskStop` + Stopping-early). **Do the test
-starter work ONLY inside that background sub-agent — do not read/write/commit the test files
-yourself in the foreground while it runs**, or there is no interruptible window (this is exactly
-what went wrong before). In non-interactive mode / `DASHBOARD=false` a plain foreground launch is
-fine.
+the `modernize-test-starter` sub-agent in the **background**, arm the stop-or-pause `Monitor`, and
+wait for whichever comes first (task done → continue; `stopRequested` → `TaskStop` + Stopping-early;
+`pauseRequested` → `TaskStop` + Pausing). **Do the test starter work ONLY inside that background
+sub-agent — do not read/write/commit the test files yourself in the foreground while it runs**, or
+there is no interruptible window (this is exactly what went wrong before). In non-interactive mode /
+`DASHBOARD=false` a plain foreground launch is fine.
+
+**If the background sub-agent returns having changed nothing** (no test-file diffs — e.g. it
+misread the task and no-op'd), do **NOT** silently redo the whole step yourself in the foreground:
+that destroys the interruptible window and is how a Stop sat unseen until Phase 1 finished.
+Instead, **re-dispatch a fresh background sub-agent** (keep the Monitor armed) with a sharper
+prompt. Only if a second background attempt also fails may you fall back to foreground — and even
+then, **first re-check both interrupt flags and honor a pending stop/pause before you start**,
+because that foreground stretch will be uninterruptible.
 
 Push after sub-agent returns:
 ```bash
@@ -1075,11 +1196,12 @@ push_status "{\"status\":\"running\",\"currentPhase\":$CURRENT_PHASE,\"currentAc
 **Delegate to a sub-agent.** Print `⏳ Phase {N} gate: launching test sub-agent...`
 
 **This is a long blocker — use the stoppable wait pattern** ("The blocking problem" above): launch
-the test sub-agent in the **background**, arm the stop-flag `Monitor`, and wait for whichever comes
-first. If `stopRequested` turns true during the gate, `TaskStop` the test task and run the
-Stopping-early procedure instead of waiting for the tests to finish. **Run the tests only inside
+the test sub-agent in the **background**, arm the stop-or-pause `Monitor`, and wait for whichever
+comes first. If `stopRequested` turns true during the gate, `TaskStop` the test task and run the
+Stopping-early procedure; if `pauseRequested` turns true, `TaskStop` and run the Pausing procedure —
+either way instead of waiting for the tests to finish. **Run the tests only inside
 the background sub-agent — don't also run them yourself in the foreground.** (Non-interactive mode
-/ `DASHBOARD=false`: foreground launch is fine — no Stop button exists.)
+/ `DASHBOARD=false`: foreground launch is fine — no Stop/Pause buttons exist.)
 
 Sub-agent instructions:
 1. Read `references/build-and-test-commands.md` → detect Maven vs npm
@@ -1102,7 +1224,8 @@ Failed test names (≤10)
 ```
 
 Same long-blocker rule as Full autonomous: launch the test sub-agent in the **background** and
-poll `get-status` (~2s) so a Stop click is honored mid-gate (`TaskStop` + Stopping-early).
+poll `get-status` (~2s) so a Stop or Pause click is honored mid-gate (`TaskStop` + Stopping-early
+resp. Pausing).
 
 Push result (completed or failed), then wait for user: "continue" / "skip phase" / "run tests" / "abort".
 
@@ -1138,11 +1261,12 @@ Instructions:
 
 - **Foreground, single-message batches — for the short parallel fix steps** (Phases 2–5 fix
   batches). Launch all sub-agents for the step in ONE message; it blocks until all return. These
-  return quickly, so the between-batches `stopRequested` checkpoint is responsive enough.
+  return quickly, so the between-batches `stopRequested`/`pauseRequested` checkpoint is responsive
+  enough — check both flags between batches and at the phase boundary.
 - **Exception — long blockers run in the background.** The Phase 1 test-starter sub-agent and
   every verification-gate test run use the **stoppable wait** pattern instead (background launch +
-  `get-status` poll), so a Stop click is honored within seconds rather than after minutes. See
-  "The blocking problem" above.
+  `get-status` poll), so a Stop or Pause click is honored within seconds rather than after minutes.
+  See "The blocking problem" above.
 - **Cap ~8 concurrent per message.** Batch sequentially if more — do NOT stop after one batch.
 - **Group related files** (controller + its XML view) into one sub-agent.
 - **No validation between batches within a phase step.** Checks happen AFTER phase step completes.
@@ -1200,7 +1324,7 @@ The main agent never reads child skill files — only sub-agents do.
 1. **Never read child skills.** Routing table tells you which skill; sub-agent reads its own.
 2. **Parse and discard linter output.** Give each sub-agent only its filtered errors.
 3. **Compress sub-agent results.** Keep: count fixed, unfixable errors, files modified.
-4. **Prioritize completion.** If context runs low, finish Phase 5. Skip documentation if needed.
+4. **Prioritize completion.** If context runs low, finish Phase 5. The *full* Phase 6 ceremony may be skipped — but you MUST still run the **Abbreviated documentation pass (early exit)** so `MODERNIZATION-REPORT.md` and `MODERNIZATION-ISSUES.md` are written and committed. The artifacts must never be dropped, even under low context.
 
 ## Error Handling
 
