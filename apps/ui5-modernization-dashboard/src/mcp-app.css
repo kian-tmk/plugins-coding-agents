@@ -31,6 +31,13 @@ body {
 .screen { display: flex; flex-direction: column; }
 .screen.hidden { display: none !important; }
 
+/* Scroll fallback: sendSizeChanged({height}) is a request the Desktop host may
+   cap or ignore, so when the panel is shorter than the content the visible
+   screen scrolls instead of clipping (phase table / current actions stay
+   reachable). 100vh inside the iframe = the host-granted height (html/body are
+   set to height:100% on the Desktop connect path). Harmless in the browser. */
+.screen { max-height: 100vh; overflow-y: auto; }
+
 /* ── Idle ── */
 .idle-wrap {
   display: flex;
