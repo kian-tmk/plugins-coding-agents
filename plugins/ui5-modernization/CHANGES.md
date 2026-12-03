@@ -103,6 +103,14 @@ explizite Beispiele (echter Modellname, Datum im `YYYY-MM-DD`-Format) statt gene
 > Neueste zuerst. Ein Eintrag pro nennenswerter Plugin-Änderung.
 > Format: `### JJJJ-MM-TT — Titel`, darunter kurze Stichpunkte, gern mit Commit-Hash.
 
+### 2026-12-03 — Dashboard: „Waiting for you"-Screen an den Half-/Manual-Gates
+
+- **Problem:** In half-autonomous und manual wartet der Lauf am Gate darauf, dass der Nutzer im Chat `continue` tippt — aber das Dashboard blieb auf dem „running"-Screen. Ein echter Lauf ließ das Phase-1-Gate wie einen Hänger aussehen: der Agent hatte keine Anweisung, den Wartezustand zu pushen.
+- **Neues Feld `awaitingInput` (`"gate"`|`"phase"`|`null`)**, vom Server generisch durchgereicht (kein Back-Channel — rein Anzeige; der Nutzer macht weiter über den Chat).
+- **Frontend:** `applyState` leitet `running` + `awaitingInput` auf einen idle-basierten Warte-Screen um; neuer `renderIdle`-Zweig (KeyTask-Illustration + Pause-Icon, Variante „warning"). Priorisiert vor den übrigen Idle-Zuständen.
+- **Skill:** pusht `awaitingInput:"gate"` in **half** (nach den Tests) und `awaitingInput:"phase"` in **manual** (nach jeder Phase **außer** der Doku-Phase); beim Fortfahren (`continue`) im nächsten Phasen-Start-Push auf `null` zurückgesetzt. Nie in full-autonomous.
+- Delivery-Artefakte (dist/mcp-app.html, dist-server/main.js) mitgebaut und geliefert, damit das Feature die Runtime erreicht. Commit `030d181`.
+
 ### 2026-11-11 — Dashboard: Pause-Button (pausieren & fortsetzen)
 
 - **Pause-Button** im Header neben Stop. Klick pausiert **direkt** (keine Bestätigung); zweistufig wie Stop: Button setzt `pauseRequested:true` (Lauf bleibt `running`, Header zeigt „Pausing…"), der Agent hält am nächsten Checkpoint und ruft `pause-status` → `status:"paused"`.
