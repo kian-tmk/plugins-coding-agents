@@ -85,6 +85,54 @@ apps/ui5-modernization-dashboard/
 
 ## Die drei beweglichen Teile
 
+Die statische Struktur in einem Bild — dieselbe Codebasis (`main.js`) läuft in zwei Welten,
+die sich nur über die state.json treffen. **CLI/Browser = zwei Node-Prozesse** (stdio-MCP +
+HTTP :3001), **Desktop = ein Prozess** (stdio-MCP, der zusätzlich das Widget rendert):
+
+```
+                      ┌──────────────────────────────────────────────┐
+                      │ AGENT  (Skill: modernize-ui5-app)            │
+                      │ läuft in der Ziel-App                        │
+                      └───────────────────────┬──────────────────────┘
+                                              │
+                    Tool-Aufruf: update-status / get-status / reset-app …
+                             (über MCP-stdio — in BEIDEN Welten)
+                                              │
+                     ┌────────────────────────┴────────────────────────┐
+                     ▼                                                 ▼
+╔════════════════════════════════════════════╗     ╔════════════════════════════════════════════╗
+║  WELT A — CLI / Browser                    ║     ║  WELT B — Claude Desktop                   ║
+║  MCP-Host: Claude Code CLI                 ║     ║  MCP-Host: Claude Desktop                  ║
+║  Registrierung: claude mcp add -s user     ║     ║  Registrierung: claude_desktop_config.json ║
+╠════════════════════════════════════════════╣     ╠════════════════════════════════════════════╣
+║  ZWEI Node-Prozesse (gleiches main.js):    ║     ║  EIN Node-Prozess:                         ║
+║  ┌──────────────────────────────────────┐  ║     ║  ┌──────────────────────────────────────┐  ║
+║  │ P1: stdio-MCP                        │  ║     ║  │ stdio-MCP                            │  ║
+║  │     node main.js --stdio             │  ║     ║  │     node main.js --stdio             │  ║
+║  │ → Agent ruft hier Tools auf          │  ║     ║  │ → Agent ruft hier Tools auf          │  ║
+║  └──────────────────────────────────────┘  ║     ║  │ → rendert ZUSÄTZLICH das Widget      │  ║
+║  ┌──────────────────────────────────────┐  ║     ║  │     aus der UI-Resource:             │  ║
+║  │ P2: HTTP-Server :3001                │  ║     ║  │     ui://…/mcp-app.html              │  ║
+║  │     node main.js                     │  ║     ║  └──────────────────────────────────────┘  ║
+║  │ (pro Lauf vom Skill gestartet)       │  ║     ║                     │ app.connect() OK     ║
+║  │ • GET /   → Browser-Seite            │  ║     ║                     ▼ + host-context       ║
+║  │ • /api/*  → REST-API                 │  ║     ║  ┌──────────────────────────────────────┐  ║
+║  │ • Git-Polling (5s) → state.json      │  ║     ║  │ FRONTEND: iframe-Widget (sandboxed)  │  ║
+║  └──────────────────────────────────────┘  ║     ║  │ app.connect() OK → MCP-Bridge        │  ║
+║                     │ GET /api/status      ║     ║  │ • LIVE-PUSH  app.ontoolresult        │  ║
+║                     ▼                      ║     ║  │ • Heartbeat  get-status (1.5s)       │  ║
+║  ┌──────────────────────────────────────┐  ║     ║  │ • Aktionen → callServerTool          │  ║
+║  │ FRONTEND: Browser-Seite              │  ║     ║  └──────────────────────────────────────┘  ║
+║  │ „standalone mode“                    │  ║     ║                                            ║
+║  │ app.connect() SCHLÄGT FEHL           │  ║     ║  NICHT vorhanden in Welt B:                ║
+║  │ • Poll GET /api/status (0.6s)        │  ║     ║  • kein HTTP-Server / kein :3001           ║
+║  │ • Aktionen → POST /api/* (:3001)     │  ║     ║  • kein Git-Polling                        ║
+║  │ • KEIN Push                          │  ║     ║    (Git-Aktivität nur via update-status)   ║
+║  └──────────────────────────────────────┘  ║     ║                                            ║
+║                                            ║     ║                                            ║
+╚════════════════════╤═══════════════════════╝     ╚════════════════════╤═══════════════════════╝
+```
+
 ### 1. Der State (einzige Quelle der Wahrheit)
 
 Eine JSON-Datei unter **`~/.ui5-modernization-dashboard/state.json`** (fester
@@ -180,25 +228,39 @@ Gebaut mit **UI5 Web Components** (`@ui5/webcomponents`, `-fiori`, `-icons`). Ge
 ## Datenfluss (End-to-End)
 
 ```
-modernize-ui5-app Skill (Agent, läuft in der Ziel-App)
-   │  MCP-Tool "update-status"  ─────────────────────────┐
-   │  (fire-and-forget, kein HTTP, kein curl)             │
-   ▼                                                      ▼
-                                              server.ts: writeState()
-                                              (Timestamps, Counter-Derivation)
-                                                      │
-                                                      ▼
-~/.ui5-modernization-dashboard/state.json   ← EINZIGE Quelle der Wahrheit
-   ▲                                          (Home-Dir, nicht TMPDIR —
-   │ Git-Polling (5 s, nur HTTP-Modus)         geteilt über Sandbox-Grenzen)
-   │
-HTTP-Server :3001                      stdio-Server (Desktop, --stdio)
-   │ /api/status (0,6 s Poll)                 │ get-status (1,5 s Poll)
-   ▼                                          │ + app.ontoolresult (Push bei
-Browser-Dashboard                              │   jedem update-status-Aufruf)
-(Standalone-Modus)                             ▼
-                                        MCP-App-Widget in Claude Desktop
-                                        (iframe, Host-Context für Theme)
+          ┌──────────────────────────────────────────────────────────────┐
+          │ AGENT  (Skill: modernize-ui5-app)                            │
+          └───────────────────────────────┬──────────────────────────────┘
+                                           │
+                                           │  update-status
+                                           │  (fire-and-forget, über MCP in BEIDEN Welten)
+                                           │
+          ┌──────────────────────────────────────────────────────────────┐
+          │ server.ts: writeState()                                      │
+          │ (Timestamps + Counter-Ableitung)                             │
+          └───────────────────────────────┬──────────────────────────────┘
+                                           │  WRITE
+                                           │
+      ┌────────────────────────────────────┴───────────────────────────────┐
+      │ state.json  —  SINGLE SOURCE OF TRUTH                              │
+      │ ~/.ui5-modernization-dashboard/state.json                          │
+      │ ▲ Git-Polling schreibt gitActivity  (5s, nur CLI/HTTP)             │
+      └────────────┬───────────────────────────────────────────┬───────────┘
+                   │ READ                                      │ READ
+                   ▼                                           ▼
+  ┌────────────────────────────────┐          ┌────────────────────────────────┐
+  │ WELT A — CLI / Browser         │          │ WELT B — Claude Desktop        │
+  ├────────────────────────────────┤          ├────────────────────────────────┤
+  │ HTTP :3001 liest state         │          │ stdio-Server beantwortet       │
+  │ für GET /api/status            │          │ get-status (Heartbeat 1.5s)    │
+  │         │ READ                 │          │         │ READ                 │
+  │         ▼                      │          │         ▼                      │
+  │ Browser pollt /api/status      │          │ + LIVE-PUSH ontoolresult       │
+  │ alle 0.6s  (KEIN Push)         │          │   bei jedem update-status      │
+  └────────────────────────────────┘          └────────────────────────────────┘
+
+Legende:  WRITE = Pfeil IN die state.json   (update-status, Git-Polling)
+          READ  = Pfeil AUS der state.json   (GET /api/status, get-status, Push-Quelle)
 ```
 
 Beide Oberflächen können gleichzeitig laufen und spiegeln denselben State.
@@ -342,6 +404,34 @@ Der `modernize-ui5-app`-Skill (`SKILL.md`) orchestriert den gesamten Ablauf:
 
 > Neueste zuerst. Ein Eintrag pro nennenswerter Änderung. Format: `### JJJJ-MM-TT — Titel`,
 > darunter kurze Stichpunkte. Bei Code-Änderungen gern den Commit-Hash nennen.
+
+### 2026-12-03 — Desktop-Widget: iframe-Höhen pro Screen, Browser-Idle, stabile Illustration, Scrollen
+
+Mehrere zusammenhängende UI-Fixes, damit Browser und Desktop-Widget denselben, konsistenten Stand haben. Py-Höhenwerte (480/760/260) sind am echten Desktop justierte Startwerte.
+
+- **iframe-Höhe pro Screen (`311200a`, `mcp-app.ts`):** Der frühere Ansatz, die *Inhaltshöhe* zu messen (`0a07aa3`), war der falsche Hebel — er kämpfte mit dem Desktop-`flex:1`-Füll-Layout und blieb nach einem Push hängen. Ersetzt durch feste, pro Screen angeforderte **iframe-Höhen** via `sendSizeChanged({height})`: `idle 480`, `running`/`completed 760`, gedeckelt an `HostContext.maxDimensions.maxHeight`. Angefordert nur bei echtem Screen-Wechsel (`lastSizedScreen`-Guard), nicht pro Poll.
+- **Pulsieren pro Poll behoben (`114350d`, `mcp-app.ts`):** `showScreen` läuft bei jedem Poll (~1,5 s); ohne Guard wurde jedes Mal ein identisches `sendSizeChanged` gesendet und der Host relayoutete sichtbar (Panel „pulste"). Guard: nur bei tatsächlichem Screen-Wechsel senden.
+- **Browser-Idle-Scroll + Illustration (`311200a`):** `.idle-wrap min-height:100vh` entfernt (verursachte unnötigen Browser-Scrollbalken + verfälschte Desktop-Messung); stattdessen `.app` als Flex-Spalte, Idle-Screen `flex:1`. Die `ui5-illustrated-message` stand auf `design="Auto"` → timing-abhängige Größe, die bei bloßem Reload zwischen klein/groß sprang → fest auf `design="Scene"` (Browser) bzw. `design="Dialog"` (Desktop, kleiner).
+- **Flüssiges Scrollen (`36ba212`, `mcp-app.css`):** Der Scroll-Fallback `.screen { max-height:100vh; overflow-y:auto }` galt für alle Hosts und erzeugte im Browser einen zweiten, fenstergroßen inneren Scroll-Container (ruckeliges „scroll chaining“). Auf `body.desktop` eingegrenzt (ohne `max-height`) — Browser scrollt wieder nativ am Fenster.
+- **Scrollbare Activity-Card (`f56cacb`, `mcp-app.html` + `mcp-app.css`):** Bei viel current-activity-Inhalt wurde unten abgeschnitten. Neuer `.activity-scroll`-Wrapper um current-activity + detail + git + commits; „Show full history" als festes Geschwister darunter; Header bleibt fest (separates geslottetes `ui5-card-header`). Da ein `flex:1`-Chain die geslottete `.activity-body` durch die `ui5-card`-Shadow-Ebenen **nicht** erreicht (gemessen), bekommt `.activity-scroll` im Desktop eine explizite `max-height` (260px) + `overflow-y:auto` statt flex. Browser: kein erzwungener Scroll, Card wächst natürlich.
+- **Zwei getrennte Host-Rulesets** (Browser `body:not(.desktop)` vs. Desktop `body.desktop`) statt Abstraktion — die Host-Layouts (Fenster besitzt Höhe vs. iframe-Höhe wird angefordert) sind zu verschieden.
+
+### 2026-11-27 — Architektur- & Datenfluss-Abbildung neu gezeichnet (zwei getrennte Diagramme)
+
+- **Nur Doku.** Das alte, unübersichtliche ASCII-Diagramm (das Architektur und Datenfluss
+  vermischte) durch **zwei** von Grund auf neue, box-basierte Abbildungen ersetzt.
+- **Abbildung 1 „Die drei beweglichen Teile"** (statische Architektur): die zwei Welten klar
+  getrennt — **CLI/Browser = zwei Node-Prozesse** aus demselben `main.js` (stdio-MCP +
+  HTTP :3001), **Desktop = ein Prozess** (stdio-MCP, der zusätzlich das iframe-Widget aus der
+  UI-Resource `ui://…/mcp-app.html` rendert). Mit Registrierungsweg (`claude mcp add -s user`
+  vs. `claude_desktop_config.json`), Frontend-Varianten und dem, was in Welt B fehlt
+  (kein HTTP/:3001, kein Git-Polling).
+- **Abbildung 2 „Datenfluss (Status: schreiben & lesen)"**: gemeinsamer Schreibweg oben
+  (Agent → `update-status` über MCP in **beiden** Welten → `writeState()` → state.json),
+  state.json als einzige Quelle, darunter die Lesewege je Welt. Git-Polling als **Schreib**pfeil
+  (5 s, nur CLI/HTTP) klar vom Lesepfeil getrennt; Legende WRITE/READ.
+- Inhaltlich sinngemäß wie zuvor, aber präzisiert: der Status-Push läuft in CLI **und** Desktop
+  über den MCP-Server (stdio), nie über :3001.
 
 ### 2026-11-18 — Completed-Screen: ausklappbare Phasen- & Gate-Zeilen (Detail-Panel)
 
