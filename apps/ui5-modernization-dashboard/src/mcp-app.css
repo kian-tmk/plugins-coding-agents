@@ -515,6 +515,11 @@ body:not(.desktop) .screen#screen-idle { flex: 1; }
 .completed-action-status.status-working { color: var(--sapNeutralColor, #6a6d70); }
 .completed-action-status.status-ok { color: var(--sapPositiveColor, #256f3a); }
 .completed-action-status.status-error { color: var(--sapNegativeColor, #aa0808); }
+/* Pause/Stop click feedback on the running screen (mirrors the completed one). */
+.dashboard-action-status:not(:empty) { margin: -4px 0 8px; padding: 0 2px; font-size: 0.8125rem; text-align: right; }
+.dashboard-action-status.status-working { color: var(--sapNeutralColor, #6a6d70); }
+.dashboard-action-status.status-ok { color: var(--sapPositiveColor, #256f3a); }
+.dashboard-action-status.status-error { color: var(--sapNegativeColor, #aa0808); }
 .app-footer { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: 1rem; padding: 0.25rem 0.5rem; font-size: 0.6875rem; color: var(--sapNeutralColor, #6a6d70); }
 .conn-status:empty { display: none; }
 .conn-status.conn-lost { color: var(--sapNegativeColor, #aa0808); }

@@ -161,6 +161,7 @@ interface ModernizationState {
   stopNote: string | null;
   stopRequested: boolean | null;
   pauseRequested: boolean | null;
+  actionAck: "pause" | "stop" | null;
   sessionId: string | null;
   resumeRequested: boolean | null;
   resumeNeedsAttention: boolean | null;
@@ -1175,12 +1176,27 @@ function renderMergeStatus(state: ModernizationState, justMerged = false, force 
 
 const ACTION_TIMEOUT_MS = 15000;
 
+// Two-stage click transparency: when the user requests a pause/stop we set the
+// request locally (optimistic) AND mark it "ack pending". When a SERVER state
+// later arrives still carrying the flag, that is the agent confirming it read the
+// request → we show a second "confirmed" message once, then clear the pending
+// mark. Keyed on the raw incoming state in applyState, not the locally-mutated
+// object (which flips true immediately).
+let pauseAckPending = false;
+let stopAckPending = false;
+
 function setActionStatus(kind: "working" | "ok" | "error", text: string) {
-  const el = document.getElementById("completed-action-status");
-  if (!el) return;
-  el.className = `completed-action-status status-${kind}`;
   const icon = kind === "working" ? "" : kind === "ok" ? "✓ " : "⚠ ";
-  el.textContent = `${icon}${text}`;
+  // Write to BOTH the completed-screen and the running-screen status elements.
+  // Pause/Stop are clicked on the running screen, where #completed-action-status
+  // is hidden; without the dashboard element the feedback was invisible there.
+  // The currently hidden one simply isn't seen — no harm in updating both.
+  for (const id of ["completed-action-status", "dashboard-action-status"]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.className = `${id} status-${kind}`;
+    el.textContent = `${icon}${text}`;
+  }
 }
 
 // Inline confirmation for destructive actions. window.confirm/alert are blocked
@@ -1356,7 +1372,8 @@ async function requestStop(state: ModernizationState) {
   // Optimistically mark the local state so a poll landing before the server flag
   // propagates doesn't flip the chip back to a button.
   state.stopRequested = true;
-  setActionStatus("ok", message || "Stop requested — waiting for the agent to finish the current step.");
+  stopAckPending = true; // stage 2 fires when a server state confirms the flag
+  setActionStatus("working", message || "Stop requested — sent to the agent…");
 }
 
 // Render the small Pause button in the header, next to Stop. Only while the run is
@@ -1415,8 +1432,15 @@ async function requestPause(state: ModernizationState) {
     return;
   }
   state.pauseRequested = true;
-  setActionStatus("ok", message || "Pause requested — waiting for the agent to reach a safe point.");
+  pauseAckPending = true; // stage 2 fires when a server state confirms the flag
+  setActionStatus("working", message || "Pause requested — sent to the agent…");
 }
+
+// Guards a resume against double-clicks. Each click spawns `claude --resume`, so
+// without this a second click before the first round-trip (or after a poll
+// rebuilds the button) starts a SECOND competing run. Set synchronously on the
+// first click, before any await.
+let resumeInFlight = false;
 
 // Resume from the paused screen. In CLI/standalone mode the dashboard server spawns
 // `claude --resume <sessionId>` in a terminal (via /api/resume-app), so one click
@@ -1436,9 +1460,19 @@ async function resumeRun(state: ModernizationState) {
     });
     return;
   }
+  // Reject re-entry: a second resume would spawn another competing run.
+  if (resumeInFlight || state.resumeRequested === true) return;
+  resumeInFlight = true;
+  // Disable the button synchronously so a fast second click can't get through
+  // before the await below, and so the poll rebuild keeps it disabled.
+  const resumeBtn = document.getElementById("btn-resume") as any;
+  if (resumeBtn) resumeBtn.disabled = true;
+
   setActionStatus("working", "Resuming the modernization…");
   const { failed, message } = await callAction("/api/resume-app", "resume-app");
   if (failed) {
+    resumeInFlight = false;
+    if (resumeBtn) resumeBtn.disabled = false;
     setActionStatus("error", message || "Could not resume the run.");
     return;
   }
@@ -1561,6 +1595,7 @@ interface IdleMessageOpts {
   iconBlue?: boolean;      // force the header icon blue regardless of variant colour
   action?: { label: string; icon?: string; onClick: () => void };
   loading?: "title" | "subtitle"; // animate dots in title or subtitle
+  keepAction?: boolean;    // caller fills #idle-action itself (idempotently); don't clear it
 }
 
 function setIdleMessage(opts: IdleMessageOpts): void;
@@ -1615,9 +1650,12 @@ function setIdleMessage(a: string | IdleMessageOpts, b?: string): void {
   const hint = document.getElementById("idle-hint");
   if (hint) hint.style.display = (opts.hint ?? variant === "neutral") ? "" : "none";
 
-  // Optional action button (e.g. "Reset to main").
+  // Optional action button (e.g. "Reset to main"). Skipped entirely when the
+  // caller manages #idle-action itself (keepAction) — otherwise this would wipe
+  // the caller's own buttons/popover on every poll (the paused screen's resume +
+  // stop-confirm popover relied on that and lost its open state each tick).
   const actionEl = document.getElementById("idle-action");
-  if (actionEl) {
+  if (actionEl && !opts.keepAction) {
     actionEl.innerHTML = "";
     if (opts.action) {
       const btn = document.createElement("ui5-button") as any;
@@ -1735,17 +1773,49 @@ function renderIdle(state: ModernizationState | null): void {
       illustration: "Connection",
       headerIcon: "pause",
       hint: false,
+      keepAction: true, // this branch fills #idle-action itself (idempotently); don't let it be wiped each poll
     });
     // Two actions (resume + stop) — setIdleMessage renders a single button, so fill
     // the action slot directly with both.
     const actionEl = document.getElementById("idle-action");
     if (actionEl && state) {
-      actionEl.innerHTML = `
-        <ui5-button id="btn-resume" icon="play" design="Emphasized">Resume</ui5-button>
-        <ui5-button id="btn-stop-paused" icon="stop" design="Transparent">Stop run</ui5-button>`;
-      actionEl.classList.remove("hidden");
-      document.getElementById("btn-resume")?.addEventListener("click", () => resumeRun(state));
-      document.getElementById("btn-stop-paused")?.addEventListener("click", () => stopFromPaused(state));
+      // data-sig idempotency: renderIdle runs on every 0.6s poll. Without this the
+      // block (and an open stop-confirm popover + its handlers) would be rebuilt
+      // each tick, losing the popover state. Only rebuild when something relevant
+      // changes. resumeInFlight/resumeRequested also drive the disabled state.
+      const resumeLocked = resumeInFlight || state.resumeRequested === true;
+      const sig = `${needsAttention}|${resumeLocked}`;
+      if (actionEl.getAttribute("data-sig") !== sig || !actionEl.querySelector("#btn-resume")) {
+        actionEl.innerHTML = `
+          <ui5-button id="btn-resume" icon="play" design="Emphasized"${resumeLocked ? " disabled" : ""}>${resumeLocked ? "Resuming…" : "Resume"}</ui5-button>
+          <ui5-button id="btn-stop-paused" icon="stop" design="Transparent">Stop run</ui5-button>
+          <ui5-popover id="stop-paused-popover" class="stop-popover" opener="btn-stop-paused" placement="Bottom" header-text="Stop the paused run?">
+            <div class="stop-popover-body">
+              <p class="stop-popover-text">The run ends for good. Your work stays on the branch — you can still reset or merge it from the end screen.</p>
+              <p class="stop-popover-text">Note: stopping from a pause does <strong>not</strong> write the modernization report/issues — a paused run has none yet. To get the documentation, resume and let it stop from the running state instead.</p>
+            </div>
+            <div slot="footer" class="stop-popover-footer">
+              <ui5-button id="stop-paused-cancel" design="Transparent">Cancel</ui5-button>
+              <ui5-button id="stop-paused-confirm" design="Negative" icon="stop">Stop run</ui5-button>
+            </div>
+          </ui5-popover>`;
+        actionEl.classList.remove("hidden");
+        actionEl.setAttribute("data-sig", sig);
+        document.getElementById("btn-resume")?.addEventListener("click", () => resumeRun(state));
+        // Same confirm-popover pattern as the header Stop button — stopping a paused
+        // run is definitive, so it must be confirmed (it was firing directly before).
+        const pausedPopover = document.getElementById("stop-paused-popover") as any;
+        document.getElementById("btn-stop-paused")?.addEventListener("click", () => {
+          if (pausedPopover) pausedPopover.open = true;
+        });
+        document.getElementById("stop-paused-cancel")?.addEventListener("click", () => {
+          if (pausedPopover) pausedPopover.open = false;
+        });
+        document.getElementById("stop-paused-confirm")?.addEventListener("click", () => {
+          if (pausedPopover) pausedPopover.open = false;
+          stopFromPaused(state);
+        });
+      }
     }
     return;
   }
@@ -1882,6 +1952,18 @@ function renderBuildInfo(serverBuild: string | null) {
 function applyState(raw: unknown) {
   if (!raw || typeof raw !== "object") return;
   const state = raw as ModernizationState;
+
+  // Stage 2 of click transparency: the AGENT sets actionAck when it reads our
+  // request (honest "seen it" signal — distinct from the *Requested flags, which
+  // the dashboard button sets). Show the confirmation once, then clear pending.
+  if (stopAckPending && state.actionAck === "stop") {
+    stopAckPending = false;
+    setActionStatus("ok", "Stop confirmed by the agent — stopping at the next checkpoint.");
+  }
+  if (pauseAckPending && state.actionAck === "pause") {
+    pauseAckPending = false;
+    setActionStatus("ok", "Pause confirmed by the agent — pausing at the next checkpoint.");
+  }
 
   renderBuildInfo(state.serverBuild ?? null);
 
