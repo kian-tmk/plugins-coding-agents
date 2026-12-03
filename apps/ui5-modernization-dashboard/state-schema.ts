@@ -43,6 +43,13 @@ export const stateSchema = z.object({
     + "The agent reads it back from update-status and pauses at the next checkpoint, then calls "
     + "pause-status (status:\"paused\"). A pure signal — it does not change `status` on its own.",
   ),
+  actionAck: z.enum(["pause", "stop"]).nullable().describe(
+    "Set by the AGENT (not the dashboard) the moment it reads a pending stopRequested/"
+    + "pauseRequested in an update-status/get-status return — the honest \"I have seen your "
+    + "request\" signal the dashboard shows as confirmation (distinct from the *Requested flags, "
+    + "which the dashboard button sets). \"pause\" or \"stop\". Cleared by the server when the "
+    + "run finalizes (pause-status/stop-status).",
+  ),
   sessionId: z.string().nullable().describe(
     "CLAUDE_CODE_SESSION_ID of the live CLI run. Pushed by the skill at run start and again at "
     + "pause time; the dashboard Resume button uses it as the `claude --resume <id>` target. "
