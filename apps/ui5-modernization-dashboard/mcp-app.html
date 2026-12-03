@@ -129,13 +129,15 @@
         <ui5-card class="activity-card">
           <ui5-card-header title-text="Current activity"></ui5-card-header>
           <div class="activity-body">
-            <div class="activity-item" id="current-activity">
-              <span class="activity-dot"></span>
-              <span id="activity-text">—</span>
+            <div class="activity-scroll">
+              <div class="activity-item" id="current-activity">
+                <span class="activity-dot"></span>
+                <span id="activity-text">—</span>
+              </div>
+              <ul id="activity-detail" class="activity-detail"></ul>
+              <div id="git-activity" class="git-activity" style="display:none"></div>
+              <div id="phase-commits" class="phase-commits"></div>
             </div>
-            <ul id="activity-detail" class="activity-detail"></ul>
-            <div id="git-activity" class="git-activity" style="display:none"></div>
-            <div id="phase-commits" class="phase-commits"></div>
             <button id="activity-history-btn" class="activity-history-link" style="display:none">Show full history</button>
           </div>
         </ui5-card>
