@@ -61474,6 +61474,9 @@ var stateSchema = external_exports.object({
   actionAck: external_exports.enum(["pause", "stop"]).nullable().describe(
     'Set by the AGENT (not the dashboard) the moment it reads a pending stopRequested/pauseRequested in an update-status/get-status return \u2014 the honest "I have seen your request" signal the dashboard shows as confirmation (distinct from the *Requested flags, which the dashboard button sets). "pause" or "stop". Cleared by the server when the run finalizes (pause-status/stop-status).'
   ),
+  awaitingInput: external_exports.enum(["gate", "phase"]).nullable().describe(
+    'Set by the AGENT in half-autonomous / manual mode when the run is waiting for the user to type `continue` in the chat before proceeding \u2014 "gate" (half-autonomous, after the tests) or "phase" (manual, after each phase except documentation). Display-only, no back channel: the dashboard shows a "waiting for you" screen; the user still continues via the chat. The agent sets it back to null when it proceeds. Never set in full-autonomous or for the docs phase.'
+  ),
   sessionId: external_exports.string().nullable().describe(
     "CLAUDE_CODE_SESSION_ID of the live CLI run. Pushed by the skill at run start and again at pause time; the dashboard Resume button uses it as the `claude --resume <id>` target. Never the messaging token \u2014 only the session id."
   ),
@@ -61601,7 +61604,7 @@ var SERVER_FILE = fileURLToPath(import.meta.url);
 var PROJECT_DIR = SERVER_FILE.endsWith(".ts") ? path2.dirname(SERVER_FILE) : path2.resolve(path2.dirname(SERVER_FILE), "..");
 var DIST_DIR = path2.join(PROJECT_DIR, "dist");
 var resourceUri = "ui://ui5-modernization/mcp-app.html";
-var SERVER_BUILD = true ? "7e0e48a \xB7 2026-12-03T14:29" : "dev";
+var SERVER_BUILD = true ? "2ebb60a \xB7 2026-12-03T15:13" : "dev";
 async function writeState2(stateFile, patch) {
   const existing = await readState(stateFile) ?? {};
   const resuming = patch.status === "running" && existing.status === "paused";
