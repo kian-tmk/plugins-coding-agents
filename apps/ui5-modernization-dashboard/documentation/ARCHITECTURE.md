@@ -416,6 +416,15 @@ Mehrere zusammenhängende UI-Fixes, damit Browser und Desktop-Widget denselben, 
 - **Scrollbare Activity-Card (`f56cacb`, `mcp-app.html` + `mcp-app.css`):** Bei viel current-activity-Inhalt wurde unten abgeschnitten. Neuer `.activity-scroll`-Wrapper um current-activity + detail + git + commits; „Show full history" als festes Geschwister darunter; Header bleibt fest (separates geslottetes `ui5-card-header`). Da ein `flex:1`-Chain die geslottete `.activity-body` durch die `ui5-card`-Shadow-Ebenen **nicht** erreicht (gemessen), bekommt `.activity-scroll` im Desktop eine explizite `max-height` (260px) + `overflow-y:auto` statt flex. Browser: kein erzwungener Scroll, Card wächst natürlich.
 - **Zwei getrennte Host-Rulesets** (Browser `body:not(.desktop)` vs. Desktop `body.desktop`) statt Abstraktion — die Host-Layouts (Fenster besitzt Höhe vs. iframe-Höhe wird angefordert) sind zu verschieden.
 
+### 2026-12-02 — Doku bei vorzeitigem Abbruch + Stop/Pause-Prozeduren geschärft
+
+Workflow-/Skill-seitig (`plugins/ui5-modernization/skills/modernize-ui5-app/SKILL.md`, Commit `0f93d8a`). Am echten Lauf verifiziert: ein nach einer Phase gestoppter Lauf schreibt Report + Issues und das Dashboard verlinkt sie im Stopped-Screen.
+
+- **Problem:** `MODERNIZATION-REPORT.md` + `MODERNIZATION-ISSUES.md` wurden nur in Phase 6 nach einem *vollständigen* Lauf geschrieben → ein vorzeitiger Stop/Abbruch verlor sie (gerade die deferred-findings-Liste, das wertvollste Artefakt).
+- **Fix:** Wiederverwendbare Prozedur **„Abbreviated documentation pass (early exit)"** — schreibt beide Artefakte im erreichten Teilstand, Zahlen aus `$PHASES_JSON` abgeleitet (nicht aus den beim frühen Exit ungesetzten `$FIXED_TOTAL`/`$DEFERRED_JSON`), plus ein **„Work performed"-Abschnitt** aus der Dashboard-`activityHistory`. Committet die zwei Dateien **vor** dem finalen `stop-status`-Push (gespiegelt vom Normal-Phase-6), und pusht `reportPath`/`issuesPath` via `update-status`, damit der Stopped-Screen die Links zeigt (die `linkCard`-Logik dort war schon vorbereitet).
+- **Austrittspfade sauber getrennt:** Stop (definitiv) → Doku; Kontext-knapp-Abbruch → Doku (statt „skip documentation"); **Pause schreibt bewusst keine Doku** (resumierbar → der echte Phase 6 überschriebe sie); Non-interactive bleibt ein bewusster Skip (kein Dashboard-Ziel).
+- **Stop/Pause-Checkpoints geschärft:** Ein Stop wird am nächsten Checkpoint befolgt statt erst nach Phasenende (beobachteter Bug: test-starter lief weiter, Phase 1 wurde fertig, bevor gestoppt wurde).
+
 ### 2026-11-27 — Architektur- & Datenfluss-Abbildung neu gezeichnet (zwei getrennte Diagramme)
 
 - **Nur Doku.** Das alte, unübersichtliche ASCII-Diagramm (das Architektur und Datenfluss
