@@ -405,6 +405,15 @@ Der `modernize-ui5-app`-Skill (`SKILL.md`) orchestriert den gesamten Ablauf:
 > Neueste zuerst. Ein Eintrag pro nennenswerter Änderung. Format: `### JJJJ-MM-TT — Titel`,
 > darunter kurze Stichpunkte. Bei Code-Änderungen gern den Commit-Hash nennen.
 
+### 2026-12-03 — „Waiting for you"-Screen an den Half-/Manual-Gates
+
+In half-autonomous und manual wartet der Lauf am Gate darauf, dass der Nutzer im Chat `continue` tippt — aber das Dashboard blieb auf dem „running"-Screen. Ein echter Lauf ließ das Phase-1-Gate wie einen Hänger aussehen: der Agent hatte keine Anweisung, den Wartezustand zu pushen. Commit `030d181` (Schema, Frontend, Skill + gelieferte Artefakte).
+
+- **Neues Feld `awaitingInput` (`"gate"`|`"phase"`|`null`):** vom Server generisch durchgereicht. Reiner Anzeige-Zustand, kein Back-Channel — der Nutzer macht weiter über den Chat, es gibt keinen Dashboard-Button.
+- **Frontend (`mcp-app.ts`):** `applyState` leitet `running` + `awaitingInput` auf einen idle-basierten Warte-Screen um (gleiches Redirect-Muster wie `notStartedYet`, `stopLiveTimer`); neuer `renderIdle`-Zweig mit KeyTask-Illustration + Pause-Icon, Variante „warning", priorisiert vor den übrigen Idle-Zuständen. Texte unterscheiden Gate („Review the gate result…") und Phase („Review this phase…").
+- **Skill:** pusht `awaitingInput:"gate"` in **half** (nach den Tests) und `awaitingInput:"phase"` in **manual** nach **jeder Phase außer der Doku-Phase** (Phase 6 hat keinen Wait); beim Fortfahren (`continue`) im nächsten Phasen-Start-Push auf `null` zurückgesetzt. Nie in full-autonomous.
+- Delivery-Artefakte (`dist/mcp-app.html`, `dist-server/main.js`) mitgebaut und geliefert, damit das Feature die Runtime erreicht.
+
 ### 2026-12-03 — Kosmetische Feinarbeit nach dem End-to-End-Test
 
 Kleinere Korrekturen aus dem ersten vollständigen Desktop-Lauf (Commits `1514843`, `ce66cf6`, `bd4f919`). Rein Frontend, kein Server/Schema.
