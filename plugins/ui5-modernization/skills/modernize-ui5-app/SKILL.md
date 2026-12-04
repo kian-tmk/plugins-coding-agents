@@ -655,7 +655,7 @@ wipes the dashboard to idle and loses the stop context). Do exactly this, in ord
    Push the ack together with an `activityEvent` so the stop is also recorded in Current Activity
    and the history (this survives even if the short ack→stopped window is missed by a poll):
    ```bash
-   push_status "{\"actionAck\":\"stop\",\"activityEvent\":{\"text\":\"Stopping — writing documentation before the run ends\",\"detail\":[\"Cutting in-flight work at the next safe point\",\"Report and issues files will be written first\"]}}"
+   push_status "{\"actionAck\":\"stop\",\"activityEvent\":{\"text\":\"Finalizing the run at your request\",\"detail\":[\"Wrapping up the current step\",\"Writing the report and issues files next\"]}}"
    ```
 2. **Stop all running sub-agents / background work immediately** with **`TaskStop`** (pass each
    running sub-agent's id/name). Do not wait for them to finish and do not launch new ones. This
@@ -682,7 +682,7 @@ Never push `status:"completed"` or `status:"idle"` for a user stop. It is fire-a
 
 **Pausing (user asks to pause, OR `pauseRequested:true` seen in an `update-status` return):** A pause is a *resumable* hold — unlike a stop, the run is meant to continue later from exactly here. **A pause writes no documentation** — it would only be overwritten when the resumed run reaches the real Phase 6, and a paused run is not a finished one. If the user actually wants to end the run (not continue it), use the **Stopping early** procedure instead — that one writes the report and issues files. Do this, in order:
 
-1. **Acknowledge the request immediately** so the dashboard can tell the user their click landed. Fire-and-forget, do not block. Push the ack together with an `activityEvent` so the pause is also recorded in Current Activity and the history: `push_status "{\"actionAck\":\"pause\",\"activityEvent\":{\"text\":\"Pausing at the next safe checkpoint\",\"detail\":[\"Letting the current step finish so the run can resume cleanly\"]}}"`.
+1. **Acknowledge the request immediately** so the dashboard can tell the user their click landed. Fire-and-forget, do not block. Push the ack together with an `activityEvent` so the pause is also recorded in Current Activity and the history: `push_status "{\"actionAck\":\"pause\",\"activityEvent\":{\"text\":\"Pausing at your request\",\"detail\":[\"Wrapping up the current step so the run can resume cleanly\"]}}"`.
 2. **Reach a safe checkpoint first.** Same checkpoints as a stop (phase start, after a sub-agent batch returns, before a commit, before a gate) — the tree must be consistent (no half-applied edits). If a long step is in flight, finish the current atomic step or `TaskStop` the background sub-agent at the checkpoint; do not abandon a half-written file.
 3. **Push `sessionId` so the dashboard can reopen this exact chat.** Call `update-status` with `{"sessionId":"<value of $CLAUDE_CODE_SESSION_ID>"}` (also in `${TMPDIR:-/tmp}/ui5-modernization-session.txt` from Step 4). The dashboard Resume button runs `claude --resume <sessionId>` against it.
 4. **Call the `pause-status` MCP tool.** This sets `status:"paused"` and clears `pauseRequested`. All progress (phases, findings, branch) is preserved.
