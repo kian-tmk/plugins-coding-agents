@@ -2054,15 +2054,24 @@ function applyState(raw: unknown) {
   // Stage 2 of click transparency: the AGENT sets actionAck when it reads our
   // request (honest "seen it" signal — distinct from the *Requested flags, which
   // the dashboard button sets). Show the confirmation once, then clear pending.
-  if (stopAckPending && state.actionAck === "stop") {
+  //
+  // Stop is race-prone: the agent's abbreviated doc pass can be very short (e.g. a
+  // sub-agent cut mid-read with nothing to commit), so `stop-status` lands
+  // `actionAck:null` + `status:"stopped"` almost on top of the `actionAck:"stop"`
+  // push, and the 1.5s Desktop poll can miss the brief running+ack window entirely.
+  // So also fire the confirmation when a pending stop resolves straight to "stopped",
+  // regardless of whether actionAck is still "stop" — the click did get acknowledged.
+  if (stopAckPending && (state.actionAck === "stop" || state.status === "stopped")) {
     stopAckPending = false;
     // A stop ack is immediately followed by the (longer) abbreviated documentation
     // pass before the run finalizes to "stopped", so tell the user why it now waits.
     // No auto-clear: this message must stay visible through the doc pass and carry over
     // onto the stopped/completed screen (setActionStatus writes both status elements).
-    setActionStatus("ok",
-      "Stop confirmed by the agent — writing the modernization report now "
-      + "(this takes a little longer), then the run stops.");
+    // Once the run is already "stopped" the doc pass is done, so word it accordingly.
+    setActionStatus("ok", state.status === "stopped"
+      ? "Stop confirmed by the agent — the run has stopped."
+      : "Stop confirmed by the agent — writing the modernization report now "
+        + "(this takes a little longer), then the run stops.");
   }
   if (pauseAckPending && state.actionAck === "pause") {
     pauseAckPending = false;
