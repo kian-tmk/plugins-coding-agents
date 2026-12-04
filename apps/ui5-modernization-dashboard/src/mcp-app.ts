@@ -1186,7 +1186,38 @@ const ACTION_TIMEOUT_MS = 15000;
 let pauseAckPending = false;
 let stopAckPending = false;
 
-function setActionStatus(kind: "working" | "ok" | "error", text: string) {
+// Auto-clear bookkeeping for the action-status label. Some "ok" messages (e.g. the
+// resume success line) must not stick until the run ends — they clear after a timer
+// AND/OR at the next phase change (whichever comes first). `actionStatusPhase` records
+// the phase the current label was set in, so applyState can clear it on a phase change.
+let actionStatusTimer: ReturnType<typeof setTimeout> | null = null;
+let actionStatusPhase: number | null = null;
+// Updated from applyState on every poll, so setActionStatus can tag a label with the
+// phase it was shown in without the caller having to pass it.
+let currentRenderedPhase: number | null = null;
+
+function clearActionStatus() {
+  if (actionStatusTimer) { clearTimeout(actionStatusTimer); actionStatusTimer = null; }
+  actionStatusPhase = null;
+  for (const id of ["completed-action-status", "dashboard-action-status"]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.className = id;
+    el.textContent = "";
+  }
+}
+
+function setActionStatus(
+  kind: "working" | "ok" | "error",
+  text: string,
+  opts?: { autoClearMs?: number; clearOnPhaseChange?: boolean },
+) {
+  // Any new message supersedes a pending auto-clear from the previous one.
+  if (actionStatusTimer) { clearTimeout(actionStatusTimer); actionStatusTimer = null; }
+  // Tag this label with the current phase only when it should clear on a phase change;
+  // otherwise null so applyState's phase-change clear leaves it alone.
+  actionStatusPhase = opts?.clearOnPhaseChange ? currentRenderedPhase : null;
+
   const icon = kind === "working" ? "" : kind === "ok" ? "✓ " : "⚠ ";
   // Write to BOTH the completed-screen and the running-screen status elements.
   // Pause/Stop are clicked on the running screen, where #completed-action-status
@@ -1197,6 +1228,10 @@ function setActionStatus(kind: "working" | "ok" | "error", text: string) {
     if (!el) continue;
     el.className = `${id} status-${kind}`;
     el.textContent = `${icon}${text}`;
+  }
+
+  if (opts?.autoClearMs && opts.autoClearMs > 0) {
+    actionStatusTimer = setTimeout(clearActionStatus, opts.autoClearMs);
   }
 }
 
@@ -1443,22 +1478,43 @@ async function requestPause(state: ModernizationState) {
 // first click, before any await.
 let resumeInFlight = false;
 
+// Desktop-only: once the user has clicked Resume in the sandboxed widget (which can't
+// open a terminal), we show a "resume from the chat" hint. The run is still "paused", so
+// without a flag the next poll's renderIdle would overwrite it with the normal paused
+// screen. renderIdle reads this flag to re-render the hint on every tick; applyState
+// clears it when the run leaves the paused state.
+let desktopResumeHintShown = false;
+
+// Latest state applyState saw — lets handlers (e.g. resumeRun) re-render through the
+// normal renderIdle path instead of a one-shot setIdleMessage that a poll would clobber.
+let lastAppliedState: ModernizationState | null = null;
+
+// The Desktop "resume from the chat" hint. Factored out so it can be rendered both on
+// the click (resumeRun) and on every subsequent poll (renderIdle), making it survive
+// the paused-screen re-render instead of flashing once and being overwritten.
+function showDesktopResumeHint() {
+  setIdleMessage({
+    title: "Resume from the chat",
+    subtitle: "Tell the agent to continue the modernization in the chat (e.g. “continue”). "
+      + "One-click resume works in the browser dashboard; the desktop widget can't open a terminal.",
+    variant: "neutral",
+    illustration: "BeforeSearch",
+    headerIcon: "play",
+    iconBlue: true,
+    hint: false,
+  });
+}
+
 // Resume from the paused screen. In CLI/standalone mode the dashboard server spawns
 // `claude --resume <sessionId>` in a terminal (via /api/resume-app), so one click
 // continues the SAME session. In the Desktop widget a sandboxed iframe can't open a
 // terminal and the server has no interactive target, so we fall back to guidance.
 async function resumeRun(state: ModernizationState) {
   if (!standaloneMode) {
-    setIdleMessage({
-      title: "Resume from the chat",
-      subtitle: "Tell the agent to continue the modernization in the chat (e.g. “continue”). "
-        + "One-click resume works in the browser dashboard; the desktop widget can't open a terminal.",
-      variant: "neutral",
-      illustration: "BeforeSearch",
-      headerIcon: "play",
-      iconBlue: true,
-      hint: false,
-    });
+    // The run is still "paused", so the next poll would re-render the normal paused
+    // screen over this hint. Latch a flag that renderIdle reads to keep showing it.
+    desktopResumeHintShown = true;
+    showDesktopResumeHint();
     return;
   }
   // Reject re-entry: a second resume would spawn another competing run.
@@ -1477,7 +1533,8 @@ async function resumeRun(state: ModernizationState) {
     setActionStatus("error", message || "Could not resume the run.");
     return;
   }
-  setActionStatus("ok", message || "Resumed — the run is continuing in your terminal.");
+  setActionStatus("ok", message || "Resumed — the run is continuing in your terminal.",
+    { autoClearMs: 10000, clearOnPhaseChange: true });
   state.resumeRequested = true;
 }
 
@@ -1779,6 +1836,14 @@ function renderIdle(state: ModernizationState | null): void {
   // Resume (continue the run) and Stop (end it, preserving progress).
   const paused = state && ((state.status as string) === "paused" || (state as any).paused === true);
   if (paused) {
+    // Desktop widget, Resume already clicked: a sandboxed widget can't open a terminal,
+    // so keep showing the "resume from the chat" hint on every poll (the flag is set in
+    // resumeRun and cleared in applyState once the run leaves "paused"). Without this the
+    // block below would re-render the normal paused screen over the hint each tick.
+    if (desktopResumeHintShown && !standaloneMode) {
+      showDesktopResumeHint();
+      return;
+    }
     // After a resume, the run may stall on a fresh permission prompt in the terminal —
     // the dashboard can't see it, so the agent flags resumeNeedsAttention and we hint.
     const needsAttention = state.resumeNeedsAttention === true;
@@ -1971,13 +2036,33 @@ function renderBuildInfo(serverBuild: string | null) {
 function applyState(raw: unknown) {
   if (!raw || typeof raw !== "object") return;
   const state = raw as ModernizationState;
+  lastAppliedState = state;
+
+  // Track the phase the UI is currently showing so setActionStatus can tag labels with
+  // it, and clear a phase-scoped label when the run advances to a new phase. Resolve the
+  // phase change BEFORE the ack-confirm block below sets any new label.
+  const incomingPhase = typeof state.currentPhase === "number" ? state.currentPhase : null;
+  if (actionStatusPhase !== null && incomingPhase !== null && incomingPhase !== actionStatusPhase) {
+    clearActionStatus();
+  }
+  currentRenderedPhase = incomingPhase;
+
+  // Leaving the paused state drops the Desktop "resume from the chat" hint so a later
+  // pause shows the normal resume/stop screen again.
+  if (state.status !== "paused") desktopResumeHintShown = false;
 
   // Stage 2 of click transparency: the AGENT sets actionAck when it reads our
   // request (honest "seen it" signal — distinct from the *Requested flags, which
   // the dashboard button sets). Show the confirmation once, then clear pending.
   if (stopAckPending && state.actionAck === "stop") {
     stopAckPending = false;
-    setActionStatus("ok", "Stop confirmed by the agent — stopping at the next checkpoint.");
+    // A stop ack is immediately followed by the (longer) abbreviated documentation
+    // pass before the run finalizes to "stopped", so tell the user why it now waits.
+    // No auto-clear: this message must stay visible through the doc pass and carry over
+    // onto the stopped/completed screen (setActionStatus writes both status elements).
+    setActionStatus("ok",
+      "Stop confirmed by the agent — writing the modernization report now "
+      + "(this takes a little longer), then the run stops.");
   }
   if (pauseAckPending && state.actionAck === "pause") {
     pauseAckPending = false;
