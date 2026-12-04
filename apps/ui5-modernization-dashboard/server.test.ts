@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { createServer, resumeApp } from "./server.js";
+import { isStaleRun, STALE_RUN_MS } from "./state-store.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -820,4 +821,86 @@ test("declared status schemas survive host filtering and two stdio servers with 
   const restarted = await agent.callTool({ name: "update-status", arguments: payload });
   assert.notEqual(restarted.structuredContent?.startedAt, expected.startedAt);
   assert.equal(restarted.structuredContent?.phaseStartedAt, restarted.structuredContent?.startedAt);
+});
+
+// --- Concurrency safety-net (start-time guard, SKILL.md Step 3.5) --------------------
+// isStaleRun is the single source of truth for the staleness rule the skill's prose
+// encodes. These unit tests pin the threshold and every exemption so the two cannot drift.
+
+test("isStaleRun: only running/paused runs can ever be stale", () => {
+  const old = "2000-01-01T00:00:00Z"; // far past STALE_RUN_MS under any real clock
+  assert.equal(isStaleRun(null), false);
+  assert.equal(isStaleRun({}), false);
+  assert.equal(isStaleRun({ status: "idle", startedAt: old }), false);
+  assert.equal(isStaleRun({ status: "stopped", startedAt: old }), false);
+  assert.equal(isStaleRun({ status: "completed", startedAt: old }), false);
+  assert.equal(isStaleRun({ status: "running", startedAt: old }), true);
+  assert.equal(isStaleRun({ status: "paused", startedAt: old }), true);
+});
+
+test("isStaleRun: age decides against a fixed `now`, both sides of the threshold", () => {
+  const now = Date.parse("2026-11-02T12:00:00Z");
+  const justStale = new Date(now - STALE_RUN_MS).toISOString();          // exactly at cutoff → stale
+  const justFresh = new Date(now - STALE_RUN_MS + 60_000).toISOString(); // 1 min short → not stale
+  assert.equal(isStaleRun({ status: "running", startedAt: justStale }, { now }), true);
+  assert.equal(isStaleRun({ status: "running", startedAt: justFresh }, { now }), false);
+});
+
+test("isStaleRun: alive-evidence and an unparseable startedAt both block staleness", () => {
+  const now = Date.parse("2026-11-02T12:00:00Z");
+  const old = new Date(now - STALE_RUN_MS - 60_000).toISOString();
+  // A probe that proved some server is up pins the run to "ask", never "stale".
+  assert.equal(isStaleRun({ status: "running", startedAt: old }, { now, aliveEvidence: true }), false);
+  assert.equal(isStaleRun({ status: "running", startedAt: old }, { now }), true);
+  // Cannot tell the age → not stale → the caller must ASK rather than auto-overwrite.
+  assert.equal(isStaleRun({ status: "running", startedAt: "not-a-date" }, { now }), false);
+  assert.equal(isStaleRun({ status: "running" }, { now }), false);
+});
+
+// The guard itself lives in SKILL.md (only the skill has AskUserQuestion). What the server
+// must guarantee for that guard to be correct: the two decision EFFECTS the skill drives,
+// plus the resume exemption the guard relies on. These assert those server behaviours.
+test("safety-net effects: Cancel is a true no-op; Overwrite replaces the run; resume never trips the guard", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "ui5-guard-test-"));
+  const server = createServer({ stateFile: path.join(directory, "state.json") });
+  const client = new Client({ name: "guard-test", version: "1.0.0" });
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  const get = async () => (await client.callTool({ name: "get-status", arguments: {} })).structuredContent as Record<string, any>;
+
+  // Run A is live for project /tmp/A in session sessA.
+  await client.callTool({ name: "update-status", arguments: { status: "running", project: "A", projectPath: "/tmp/A", sessionId: "sessA" } });
+  const aStartedAt = (await get()).startedAt;
+  assert.ok(aStartedAt, "A has a server-pinned startedAt");
+
+  // CANCEL branch: the skill, on Cancel, calls NEITHER reset-status NOR update-status.
+  // Modelling that as "no further calls" must leave A exactly intact.
+  assert.equal((await get()).projectPath, "/tmp/A");
+  assert.equal((await get()).startedAt, aStartedAt);
+
+  // OVERWRITE branch: the skill runs Step 4 — reset-status, then the first running push
+  // for the new project B. State must now reflect B with a fresh startedAt (new run).
+  await client.callTool({ name: "reset-status", arguments: {} });
+  assert.equal((await get()).status, "idle");
+  await client.callTool({ name: "update-status", arguments: { status: "running", project: "B", projectPath: "/tmp/B", sessionId: "sessB" } });
+  assert.equal((await get()).projectPath, "/tmp/B");
+  assert.notEqual((await get()).startedAt, aStartedAt, "overwrite starts a genuinely new run");
+
+  // RESUME exemption: a paused run of project C, resumed (paused→running) in the SAME
+  // session, must preserve startedAt — proving resume is a continuation, not a new run,
+  // so Step 3.5 (which only guards NEW runs) is correct to skip it.
+  await client.callTool({ name: "reset-status", arguments: {} });
+  await client.callTool({ name: "update-status", arguments: { status: "paused", project: "C", projectPath: "/tmp/C", sessionId: "sessC" } });
+  const cStartedAt = (await get()).startedAt;
+  assert.ok(cStartedAt);
+  await client.callTool({ name: "update-status", arguments: { status: "running", sessionId: "sessC" } });
+  assert.equal((await get()).status, "running");
+  assert.equal((await get()).startedAt, cStartedAt, "resume (paused→running) preserves startedAt");
+  assert.equal((await get()).projectPath, "/tmp/C");
 });

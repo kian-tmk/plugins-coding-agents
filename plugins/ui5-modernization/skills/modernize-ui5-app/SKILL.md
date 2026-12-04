@@ -321,6 +321,40 @@ if [ "$DASHBOARD" != "false" ] && [ "$DASHBOARD_HOST" = "cli" ]; then
 fi
 ```
 
+#### Step 3.5: Concurrency guard — detect an already-active run (both hosts)
+
+**Why.** The dashboard state is a single global file (`~/.ui5-modernization-dashboard/state.json`), one slot for every run. Step 4 below first calls `reset-status` (wiping that slot) and then pushes this run's "started" state. If a run for a **different** project is already live in that slot, doing so **silently overwrites it** — both the browser and the Desktop widget then show only this run, and a later `reset`/`merge` click could hit the wrong project's repo. This guard makes that collision **visible** and lets the user decide, **before** anything is wiped. Run it **after** Step 3, **before** Step 4.
+
+**Read the current slot (read-only, no port needed) by calling the `get-status` MCP tool.** From the result take `status`, `projectPath` (call it `OTHER_PATH`), `startedAt` (`OTHER_START`) and `sessionId` (`OTHER_SESSION`). Let `MY_SESSION = $CLAUDE_CODE_SESSION_ID`.
+
+**Fall straight through to Step 4 (no question) in any of these cases — they are not collisions:**
+- `status` is absent, `"idle"`, `"stopped"`, or `"completed"` → no live run in the slot.
+- `OTHER_PATH == $PROJECT_PATH` → same project, a normal re-entry.
+- `OTHER_SESSION` is set and `OTHER_SESSION == MY_SESSION` → this same run re-pushing, not a second run.
+
+**Otherwise** `status` is `"running"` or `"paused"` for a **different** project — decide live vs. stale and ASK:
+- Compute the run's age in minutes from `OTHER_START` (`(now − OTHER_START)/60000`). If `OTHER_START` is missing or unparseable, treat the run as **not** stale (you cannot tell → you must ask).
+- Best-effort liveness probe (never blocks, never auto-overwrites): CLI only — `curl -s --max-time 2 http://localhost:3001/api/status` ; a 200 means *some* dashboard server is up (there is ONE shared :3001 server for all windows, so this does **not** prove the specific run's agent is alive). Desktop has no reachable port → liveness is "unknown". A probe success therefore **never** overrides the age cutoff; it only nudges a young run toward "ask".
+- Pick the variant (stale cutoff = **90 minutes**, matching `STALE_RUN_MS` in `state-store.ts`):
+  - **age ≥ 90 min AND not proven alive → STALE_OVERRIDE** (recommended default: reuse)
+  - **proven alive AND age < 90 min → COLLISION_LIVE** (recommended default: cancel)
+  - **otherwise → COLLISION_UNKNOWN** (recommended default: cancel)
+
+Call **`AskUserQuestion`** with exactly the matching one (one question; `<N>` = age in minutes; use path basenames for readability):
+
+- **COLLISION_LIVE** — *"A modernization run for a different project (`<OTHER_basename>`) appears ACTIVE — started `<N>` min ago and its dashboard server is responding. Starting a new run here will overwrite its dashboard state and you may lose track of it. What do you want to do?"*
+  - **Cancel (recommended)** — "Leave the other run's state intact. I will not start a new run."
+  - **Overwrite** — "Discard the other run's dashboard state and start modernizing `<THIS_basename>` now."
+- **COLLISION_UNKNOWN** — *"The dashboard shows a run for a different project (`<OTHER_basename>`) started `<N>` min ago. I can't confirm whether it's still running. Starting here will overwrite its dashboard state. Proceed?"*
+  - **Cancel (recommended)** — "Don't touch the other run's state; stop here."
+  - **Overwrite** — "Overwrite the dashboard state and start modernizing `<THIS_basename>`."
+- **STALE_OVERRIDE** — *"The dashboard has a leftover run for `<OTHER_basename>` that started `<N>` min ago and looks abandoned (no sign it's still active). Reuse the dashboard for `<THIS_basename>`?"*
+  - **Reuse (recommended)** — "Clear the stale state and start the new run."
+  - **Cancel** — "Leave it as-is and stop."
+
+**On Overwrite / Reuse:** fall through to Step 4 unchanged (its `reset-status` + first push do the overwrite).
+**On Cancel:** STOP the whole workflow cleanly. Do **not** call `reset-status`, do **not** call `update-status`. Tell the user: *"Left the existing run's dashboard untouched — nothing was changed."* (This is the only safe outcome; the other run keeps its slot.)
+
 #### Step 4: Reset state, push "started", THEN open the matching view
 
 Order matters here — it removes the ~2 s window where the freshly opened dashboard
@@ -652,7 +686,7 @@ Never push `status:"completed"` or `status:"idle"` for a user stop. It is fire-a
 4. **Call the `pause-status` MCP tool.** This sets `status:"paused"` and clears `pauseRequested`. All progress (phases, findings, branch) is preserved.
 5. **Tell the user the run is paused and how to resume, then end the session.** Say: *"Paused at <phase/step>. Click **Resume** on the dashboard to continue this same run — it will reopen this chat in a terminal."* Then **exit the Claude Code process** (end the session, not just the turn). Exiting matters: the dashboard's Resume uses `claude --resume <sessionId>`, which re-attaches to this one transcript only if the original process has exited — a still-running process would make `--resume` fork a *copy* instead. (If the user is in a context where they prefer to keep typing, they can simply continue in the chat instead of exiting; but for the one-click dashboard Resume to work cleanly, exit here.)
 
-**Resuming (dashboard Resume button, via `claude --resume`):** When you are started by a resume, you are continuing a paused run — do NOT start fresh and do NOT re-run preflight. First actions, in order:
+**Resuming (dashboard Resume button, via `claude --resume`):** When you are started by a resume, you are continuing a paused run — do NOT start fresh and do NOT re-run preflight. In particular, **skip Step 3.5 (the concurrency guard): a resume is the same run continuing, not a new run, so it must never prompt about "an active run for another project".** First actions, in order:
 
 1. **Re-read the state:** read `~/.ui5-modernization-dashboard/state.json` for `currentPhase`, `phases`, `originalBranch`, `workBranch`, `sessionId`, `verificationMode`, and read `${TMPDIR:-/tmp}/ui5-modernization-branches.txt` and `ui5-modernization-session.txt` to restore `ORIGINAL_BRANCH`/`WORK_BRANCH`/`SESSION_ID` and re-define the `push_status`/timer helpers (Step 4). Confirm the repo is on `workBranch`.
 2. **Clear the paused state:** push `status:"running"` via `update-status`. The server recognizes the `paused → running` transition and preserves `startedAt` and all progress (it is not treated as a new run).
