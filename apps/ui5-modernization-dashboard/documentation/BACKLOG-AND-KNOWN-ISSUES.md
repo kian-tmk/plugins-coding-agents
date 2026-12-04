@@ -135,28 +135,29 @@ stark verändern will**, wurde die Host-Portabilität **verworfen**.
 
 **Worum es geht.** Ein „Run" ist ein Modernisierungslauf für ein Projekt. Multi-Run = **mehrere
 solche Läufe gleichzeitig** (typischerweise an *verschiedenen* Projekten). Das Dashboard ist heute
-**Single-Run**: Es kann zu einem Zeitpunkt nur **einen** Lauf abbilden.
+**Single-Run**: Es bildet zu einem Zeitpunkt nur **einen** Lauf ab. Das genügt dem heutigen
+Einzelnutzer-Betrieb (ein Projekt zur Zeit) — der Aufwand unten lohnt erst, wenn mehrere Projekte
+nebeneinander modernisiert werden sollen, etwa nach einer Auslieferung mit mehreren Nutzern. Bis
+dahin reicht das Safety-Net mit der Einschränkung „nur ein Lauf gleichzeitig".
 
 **Was aktuell umgesetzt ist (Safety-Net).** Weil ein zweiter paralleler Lauf sonst stillen Schaden
 anrichtet (siehe unten), erkennt der Agent **beim Start einen bereits aktiven Lauf** (laufender
-Status für dasselbe Projekt) und **warnt den Nutzer bzw. fragt nach**, statt den bestehenden Lauf
-kommentarlos zu überschreiben. Das verhindert den gefährlichsten Fall. Der **volle** Multi-Run-
-Support (echtes paralleles Anzeigen/Verwalten mehrerer Läufe) ist damit **noch nicht** gebaut —
-das Safety-Net ist die Absicherung, nicht die Lösung.
+Status für dasselbe Projekt) und **fragt nach**, statt den bestehenden Lauf kommentarlos zu
+überschreiben. Das ist die Absicherung des gefährlichsten Falls, nicht der volle Multi-Run-Support.
 
 **Warum es ohne Umbau nicht mehr als das sein kann — die Ursache.** Der gesamte Zustand eines
 Laufs liegt in **einer einzigen, global festen Datei**: `~/.ui5-modernization-dashboard/state.json`
-(`state-store.ts`, abgeleitet aus dem Home-Verzeichnis, **ohne** Run-, Projekt- oder
-Prozess-Kennung). Jeder Status-Push jedes Laufs schreibt in **dieselbe** Datei. Das ist bewusst so
-gewählt: Alle drei Anzeige-Hosts (CLI-Browser auf Port 3001, Desktop-Widget, Plugin-Server) sollen
-**denselben** Lauf konsistent sehen — dafür wurde der Pfad extra vom prozess-lokalen `$TMPDIR`
-(wo jeder Host einen anderen Wert hat) auf das gemeinsame Home-Verzeichnis gelegt. Die Kehrseite:
-„alle sehen dieselbe Datei" bedeutet zwangsläufig „es gibt nur **einen Slot** für alle Läufe".
+(`state-store.ts:7`, abgeleitet aus dem Home-Verzeichnis, **ohne** Run-, Projekt- oder
+Prozess-Kennung). Der Pfad liegt bewusst im gemeinsamen Home-Verzeichnis statt im prozess-lokalen
+`$TMPDIR`, damit alle drei Anzeige-Hosts (CLI-Browser auf Port 3001, Desktop-Widget, Plugin-Server)
+**denselben** Lauf konsistent sehen. Die Kehrseite: ein gemeinsamer Zustand bedeutet **einen Slot**
+für alle Läufe. (Nach dem Umbau wird genau diese gemeinsame Basis zum Vorteil — alle Hosts läsen
+dann dasselbe `runs/`-Verzeichnis, aus „ein Slot" wird „ein Verzeichnis vieler Läufe".)
 
 **Was bei zwei parallelen Läufen ohne Umbau passiert:**
 1. **Stilles Überschreiben.** Der erste Status-Push des zweiten Laufs überschreibt den Zustand des
-   ersten. Danach zeigen **beide** Oberflächen (Browser *und* Desktop-Widget — sie lesen dieselbe
-   Datei) denselben, zuletzt geschriebenen Lauf. Den jeweils anderen Lauf sieht man nie.
+   ersten. Danach zeigen **alle** Oberflächen (Browser *und* Desktop-Widget — sie lesen dieselbe
+   Datei) denselben, zuletzt geschriebenen Lauf; den jeweils anderen sieht man nie.
 2. **`reset`/`merge` am falschen Projekt.** Diese Aktionen lesen Projektpfad und Branch-Namen aus
    der geteilten Datei. Nachdem der zweite Lauf sie überschrieben hat, führt ein „Reset"-Klick im
    (vermeintlich) ersten Dashboard die git-Operation im Verzeichnis des **zweiten** Laufs aus.
@@ -164,38 +165,56 @@ gewählt: Alle drei Anzeige-Hosts (CLI-Browser auf Port 3001, Desktop-Widget, Pl
 4. **Fester Port 3001.** Zwei CLI-Läufe wollen denselben Port → der zweite scheitert mit
    „Adresse belegt".
 
-**Wichtig — das betrifft teils schon das Original-Plugin, nicht nur das Dashboard.** Unabhängig
-vom Dashboard legt der Modernisierungs-Workflow (der Skill) mehrere **Hilfsdateien mit festen
-Namen** im temporären Verzeichnis ab, u. a.:
-`ui5-modernization-branches.txt` (die Branch-Namen des Laufs),
-`ui5-modernization-session.txt` (die Session-Kennung) sowie
-`ui5-linter-baseline.txt` / `ui5-linter-post-autofix.txt` (Linter-Zählstände). Diese Namen
-enthalten **keine** Run-Kennung. Zwei gleichzeitige Läufe **überschreiben sich diese Dateien
-gegenseitig** — und weil der Workflow die Branch-Namen später *aus* `branches.txt` zurückliest
-(Shell-Variablen überleben keine Tool-Aufrufe), kann ein Lauf die Branch-Namen eines fremden Laufs
-einlesen und **auf dem falschen Branch committen oder zurücksetzen**. Das ist eine echte
-Kollision, die **heute schon** besteht, auch ganz ohne das Dashboard.
+**Festnamige Hilfsdateien — zwei Ebenen, am Code verifiziert (2026-12-04).** Unabhängig von der
+`state.json` legt der Modernisierungs-Workflow Hilfsdateien mit **festen Namen** (ohne Run-Kennung)
+ab. Zu trennen ist, was davon schon im **Original-Plugin** steckt und was zum **Fork** gehört:
 
-**Was „nur verschiedene Projekte" bedeutet — und warum es NICHT reicht.** Man könnte meinen, es
-genüge, parallele Läufe auf *unterschiedliche* Projekte zu beschränken (nie zweimal dasselbe
-Repository gleichzeitig). Das beseitigt zwar **einen** Konflikt — zwei Läufe im selben Git-Checkout
-würden sich sonst gegenseitig den Git-Stand zerschießen (ein Checkout hat nur einen Arbeitsstand),
-und genau das verhindert das Safety-Net ohnehin schon. Aber alle oben genannten Kollisionen liegen
-auf der **globalen** Ebene (die eine `state.json`, die festnamigen Hilfsdateien, der feste Port) —
-die hängen **nicht** am Projekt und bleiben deshalb bestehen, egal wie verschieden die Projekte
-sind. Zwei davon werden bei verschiedenen Projekten sogar **schlimmer**, weil eine fehlgeleitete
-git-Operation dann ein *fremdes* Repository trifft. Kurz: Der eigentliche Fix ist „Zustand **pro
+- **Schon im Original-Plugin** (`github.com/UI5/plugins-coding-agents`, `main`,
+  `skills/modernize-ui5-app/SKILL.md:128,138`): nur die zwei **Linter-Zählstände**
+  `/tmp/ui5-linter-baseline.txt` und `/tmp/ui5-linter-post-autofix.txt`. Zwei gleichzeitige Läufe
+  überschreiben sie gegenseitig, der Schaden bleibt aber auf die **berichtete Findings-Statistik**
+  beschränkt (falsche Zahlen im Report, **keine** falschen Branches, **kein** falscher Code) —
+  Multi-Run wäre also auch im Original nicht ohne Weiteres möglich, nur eben statistik-tief. Leicht
+  zu entschärfen: Der Linter-Output geht per `tee` zugleich in die Datei und nach stdout
+  (`SKILL.md:727,790`), und der Workflow weist den Agenten an, den Zählstand direkt zu parsen und zu
+  merken (*„Parse … Store for final comparison"*, `SKILL.md:731`). Der Agent kann die Werte also
+  **aus seinem eigenen Kontext** halten; die `.txt` wird — anders als `branches.txt` — nie wieder
+  zurückgelesen.
+- **Nur im Fork** (`skills/modernize-ui5-app/SKILL.md:339,708`):
+  `${TMPDIR:-/tmp}/ui5-modernization-branches.txt` (Branch-Namen) und `…-session.txt`
+  (Session-Kennung), beides Resume-/Reset-Mechanik. Genau sie machen die Kollision **gefährlich**:
+  Der Workflow liest die Branch-Namen später *aus* `branches.txt` zurück (Shell-Variablen überleben
+  keine Tool-Aufrufe, `SKILL.md:742-743`), ein Lauf kann also die Branch-Namen eines **fremden**
+  Laufs einlesen und **auf dem falschen Branch committen oder zurücksetzen**.
+
+**Projekt-Trennung löst das nicht.** Läufe auf *verschiedene* Projekte zu beschränken adressiert
+nur den git-Konflikt im gemeinsamen Checkout — den fängt das Safety-Net ohnehin ab. Alle übrigen
+Kollisionen (`state.json`, festnamige Hilfsdateien, Port 3001) liegen auf der **globalen** Ebene
+und bleiben projektunabhängig bestehen; bei verschiedenen Projekten trifft eine fehlgeleitete
+`reset`/`merge`-Operation sogar ein *fremdes* Repository. Der eigentliche Fix ist „Zustand **pro
 Lauf** trennen", nicht „Projekte auseinanderhalten".
 
-**Vollständiger Umbau-Plan (gruppiert; [KRITISCH] = Vorbedingung, kein Nebenpunkt).** Grundidee:
+**Anzeige: Desktop ist aufwändiger als CLI.** Die Hosts zeigen das Dashboard verschieden an, was
+den Aufwand für Multi-Run-Anzeige bestimmt:
+- **CLI** rendert kein Widget, sondern öffnet das Dashboard als Web-Seite des :3001-Servers im
+  Browser. Mehrere Läufe sind trivial: ein zweiter Tab mit `?runId=<B>`, jeder Tab fragt seinen
+  eigenen Lauf ab — keine Instanz-Begrenzung, nichts muss umschalten.
+- **Desktop** rendert das Dashboard als **MCP-App-Widget**, von dem **genau eines** gerendert wird.
+  Das Rendering hängt an der App-Config-Registrierung des Servers, nicht am Lauf (1.1,
+  [[dashboard-widget-rendering-rules]]) — ein zweites Widget pro Lauf daneben geht nicht (= Punkt G,
+  verworfen). Mehrere Läufe erfordern deshalb **ein** Widget mit **interner Lauf-Auswahl**, das die
+  Läufe **nacheinander** (umschaltbar) zeigt. Darum steht der Desktop im Plan zuletzt (D/13).
 Zustand **pro Lauf** in `~/.ui5-modernization-dashboard/runs/<runId>.json` statt einer einzigen
 Datei; `runId` aus der Claude-Session-Kennung ableiten (stabil über ein Resume hinweg). Die
-Lese-/Schreib-Funktionen nehmen den Dateipfad bereits als Parameter — die Infrastruktur ist also
-vorhanden, hart kodiert sind nur der Default-Pfad, die Skill-Textstellen und die Widget-Aufrufe.
+Lese-/Schreib-Funktionen nehmen den Dateipfad bereits als Parameter (`state-store.ts:9,14`) — die
+Infrastruktur ist also vorhanden, hart kodiert sind nur der Default-Pfad, die Skill-Textstellen und
+die Widget-Aufrufe.
 - **A. State** — (1) State-Pfad → `runs/<runId>.json`; (2) `runId` aus der Session-Kennung.
   **[KRITISCH]** diese Stabilität über ein Resume **empirisch prüfen** — vergibt das Fortsetzen
   einer Session eine neue Kennung, erzeugt der Resume einen *neuen* `runId`, der alte Lauf bleibt
-  als „läuft" verwaist, und der Resume **gabelt den Lauf** statt ihn fortzusetzen.
+  als „läuft" verwaist, und der Resume **gabelt den Lauf** statt ihn fortzusetzen. *(Hinweis: Eine
+  erste empirische Prüfung deutet auf eine **stabile** Session-Kennung über Resume hin; das Gate
+  bleibt hier dennoch stehen, bis es unabhängig bestätigt ist.)*
 - **B. Server (`server.ts`)** — (3) Status-Abfrage nimmt optional `runId`; **ohne** `runId` →
   **Liste** aller Läufe aus `runs/*.json` (Vorsicht: das ändert still das Verhalten für alle
   bisherigen Aufrufer, die ein einzelnes Status-Objekt erwarten — besser ein eigenes
@@ -229,25 +248,12 @@ vorhanden, hart kodiert sind nur der Default-Pfad, die Skill-Textstellen und die
 - **G. Bewusst NICHT tun** — mehrere Desktop-Widgets **nebeneinander** (je eine eigene
   Registrierung pro Lauf): unpraktikabel, verworfen.
 
-**Der verbindende Punkt — Desktop und CLI teilen sich heute denselben Zustand.** Weil die
-State-Datei im gemeinsamen Home-Verzeichnis liegt, lesen und schreiben CLI-Browser, Desktop-Widget
-und Plugin-Server alle **dieselbe** Datei. Heute ist das der Grund für den einen Slot (ein
-CLI-Lauf und ein Desktop-Lauf überschreiben sich; beide Oberflächen zeigen denselben
-zuletzt-geschriebenen Lauf). Nach dem Umbau wird genau diese gemeinsame Basis zum **Vorteil**:
-Alle Hosts lesen dasselbe `runs/`-Verzeichnis, sodass das Desktop-Widget auch einen im CLI
-gestarteten Lauf anzeigen kann und der Browser jeden Lauf über die URL-Kennung. Aus „ein geteilter
-Slot" (heute das Problem) wird „ein geteiltes Verzeichnis vieler Läufe" (die Lösung).
-
 **Reihenfolge, falls der volle Umbau gebaut wird.** Zuerst das Netz (Start-Prüfung + Stale-
 Erkennung + ungültiger Default-Platzhalter), eigenständig und verifiziert — es ist auch dann
 wertvoll, wenn der Rest nie kommt. Danach der volle Umbau für CLI/Browser, der Desktop zuletzt.
 Ein **halbfertiger** Umbau (Zustand getrennt, aber Hilfsdateien/Port noch global) ist
-**gefährlicher als gar keiner**, weil er getrennt *aussieht* und es nicht ist.
-
-**Bedeutung.** Der volle Multi-Run-Support ist vor allem **wichtig, sobald die Anwendung
-ausgeliefert wird** — dann treffen mehrere Nutzer und Projekte aufeinander. Für den jetzigen
-Einzelnutzer-Betrieb genügt das implementierte Safety-Net. Vollständige technische Analyse mit
-Fundstellen: `memory dashboard-multirun-plan`.
+**gefährlicher als gar keiner**, weil er getrennt *aussieht* und es nicht ist. Vollständige
+technische Analyse mit Fundstellen: `memory dashboard-multirun-plan`.
 
 ### 4.2 Verifizierung an GitHub Copilot CLI `[ ]` — kein Zugriff möglich gewesen
 Eine Verifizierung an **GitHub Copilot CLI** konnte **nicht** erfolgen: Ich hatte **spezifisch
