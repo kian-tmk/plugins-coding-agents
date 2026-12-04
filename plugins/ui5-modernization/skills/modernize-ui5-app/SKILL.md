@@ -651,9 +651,11 @@ specific, mandatory procedure — do NOT just end your turn, and do NOT call `re
 wipes the dashboard to idle and loses the stop context). Do exactly this, in order:
 
 1. **Acknowledge the request immediately** so the dashboard can tell the user their click landed
-   (it only knows the button was pressed, not that you read it). Fire-and-forget, do not block:
+   (it only knows the button was pressed, not that you read it). Fire-and-forget, do not block.
+   Push the ack together with an `activityEvent` so the stop is also recorded in Current Activity
+   and the history (this survives even if the short ack→stopped window is missed by a poll):
    ```bash
-   push_status "{\"actionAck\":\"stop\"}"
+   push_status "{\"actionAck\":\"stop\",\"activityEvent\":{\"text\":\"Stopping — writing documentation before the run ends\",\"detail\":[\"Cutting in-flight work at the next safe point\",\"Report and issues files will be written first\"]}}"
    ```
 2. **Stop all running sub-agents / background work immediately** with **`TaskStop`** (pass each
    running sub-agent's id/name). Do not wait for them to finish and do not launch new ones. This
@@ -680,7 +682,7 @@ Never push `status:"completed"` or `status:"idle"` for a user stop. It is fire-a
 
 **Pausing (user asks to pause, OR `pauseRequested:true` seen in an `update-status` return):** A pause is a *resumable* hold — unlike a stop, the run is meant to continue later from exactly here. **A pause writes no documentation** — it would only be overwritten when the resumed run reaches the real Phase 6, and a paused run is not a finished one. If the user actually wants to end the run (not continue it), use the **Stopping early** procedure instead — that one writes the report and issues files. Do this, in order:
 
-1. **Acknowledge the request immediately** so the dashboard can tell the user their click landed. Fire-and-forget, do not block: `push_status "{\"actionAck\":\"pause\"}"`.
+1. **Acknowledge the request immediately** so the dashboard can tell the user their click landed. Fire-and-forget, do not block. Push the ack together with an `activityEvent` so the pause is also recorded in Current Activity and the history: `push_status "{\"actionAck\":\"pause\",\"activityEvent\":{\"text\":\"Pausing at the next safe checkpoint\",\"detail\":[\"Letting the current step finish so the run can resume cleanly\"]}}"`.
 2. **Reach a safe checkpoint first.** Same checkpoints as a stop (phase start, after a sub-agent batch returns, before a commit, before a gate) — the tree must be consistent (no half-applied edits). If a long step is in flight, finish the current atomic step or `TaskStop` the background sub-agent at the checkpoint; do not abandon a half-written file.
 3. **Push `sessionId` so the dashboard can reopen this exact chat.** Call `update-status` with `{"sessionId":"<value of $CLAUDE_CODE_SESSION_ID>"}` (also in `${TMPDIR:-/tmp}/ui5-modernization-session.txt` from Step 4). The dashboard Resume button runs `claude --resume <sessionId>` against it.
 4. **Call the `pause-status` MCP tool.** This sets `status:"paused"` and clears `pauseRequested`. All progress (phases, findings, branch) is preserved.
@@ -689,7 +691,7 @@ Never push `status:"completed"` or `status:"idle"` for a user stop. It is fire-a
 **Resuming (dashboard Resume button, via `claude --resume`):** When you are started by a resume, you are continuing a paused run — do NOT start fresh and do NOT re-run preflight. In particular, **skip Step 3.5 (the concurrency guard): a resume is the same run continuing, not a new run, so it must never prompt about "an active run for another project".** First actions, in order:
 
 1. **Re-read the state:** read `~/.ui5-modernization-dashboard/state.json` for `currentPhase`, `phases`, `originalBranch`, `workBranch`, `sessionId`, `verificationMode`, and read `${TMPDIR:-/tmp}/ui5-modernization-branches.txt` and `ui5-modernization-session.txt` to restore `ORIGINAL_BRANCH`/`WORK_BRANCH`/`SESSION_ID` and re-define the `push_status`/timer helpers (Step 4). Confirm the repo is on `workBranch`.
-2. **Clear the paused state:** push `status:"running"` via `update-status`. The server recognizes the `paused → running` transition and preserves `startedAt` and all progress (it is not treated as a new run).
+2. **Clear the paused state:** push `status:"running"` via `update-status`, together with an `activityEvent` so the resume is recorded in Current Activity and the history: `push_status "{\"status\":\"running\",\"activityEvent\":{\"text\":\"Continuing the modernization\",\"detail\":[\"Resumed from the paused checkpoint\"]}}"`. The server recognizes the `paused → running` transition and preserves `startedAt` and all progress (it is not treated as a new run).
 3. **Continue the workflow from `currentPhase`** using the recorded `verificationMode` — do **not** re-ask the mode question.
 4. **Permission stalls:** because a resumed run inherits the project's permission settings, it may hit a prompt the dashboard can't show. If you are about to do work that could prompt, push `{"resumeNeedsAttention":true}` first (the dashboard shows a "needs your attention" hint), and push `{"resumeNeedsAttention":null}` once real work is visibly moving again.
 
