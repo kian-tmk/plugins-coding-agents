@@ -141,9 +141,34 @@ nebeneinander modernisiert werden sollen, etwa nach einer Auslieferung mit mehre
 dahin reicht das Safety-Net mit der Einschränkung „nur ein Lauf gleichzeitig".
 
 **Was aktuell umgesetzt ist (Safety-Net).** Weil ein zweiter paralleler Lauf sonst stillen Schaden
-anrichtet (siehe unten), erkennt der Agent **beim Start einen bereits aktiven Lauf** (laufender
-Status für dasselbe Projekt) und **fragt nach**, statt den bestehenden Lauf kommentarlos zu
-überschreiben. Das ist die Absicherung des gefährlichsten Falls, nicht der volle Multi-Run-Support.
+anrichtet (siehe unten), erkennt der Agent **beim Start einen bereits aktiven Lauf** und **fragt
+nach**, statt den bestehenden Lauf kommentarlos zu überschreiben. Das ist die Absicherung des
+gefährlichsten Falls, nicht der volle Multi-Run-Support. Konkret (verifiziert am Code, `git a70449f`):
+
+- **Ort: nur im Skill.** Die Prüfung läuft als neuer **Step 3.5** im `SKILL.md`
+  (`skills/modernize-ui5-app/SKILL.md`), **vor** dem `reset-status`/ersten `update-status` in Step 4
+  — also bevor der eine Slot überschrieben wird. Sie lebt im Skill, weil nur dort `AskUserQuestion`
+  zur Verfügung steht; der Server bleibt bewusst **permissiv** (kein Hard-Refuse in `writeState`),
+  damit er nicht die Resume-/Same-Session-Ausnahmen duplizieren muss und das Dashboard nicht
+  verklemmen kann.
+- **Wann es durchfällt (keine Kollision).** `status` ist `idle`/`stopped`/`completed`/leer; **oder**
+  der State gehört zum **gleichen Projekt** (normaler Wiedereinstieg); **oder** die `sessionId` des
+  bestehenden States ist die eigene (derselbe Lauf pusht erneut). Nur ein lebender/pausierter Lauf
+  eines **anderen** Projekts löst eine Nachfrage aus.
+- **Lebendig vs. stale (Stale-Erkennung ist mitgebaut).** Entschieden wird über das Alter aus
+  `startedAt` plus einer best-effort-Lebenszeichen-Probe (CLI: `curl` gegen :3001; Desktop: kein
+  erreichbarer Port → „unklar"). Schwelle **90 Minuten** (`STALE_RUN_MS` in `state-store.ts`, reine
+  Funktion `isStaleRun()` als gemeinsame Quelle der Regel). Drei Varianten mit kippendem
+  Empfehlungs-Default: **aktiv+jung** → Nachfrage, Default *Abbrechen*; **alt+kein Lebenszeichen** →
+  Nachfrage, Default *Wiederverwenden* (stale); **sonst/unklar** → Nachfrage, Default *Abbrechen*.
+  Ein abgestürzter Lauf bleibt sonst ewig auf „läuft" stehen — die Stale-Erkennung verhindert, dass
+  das Netz dann einen legitimen neuen Lauf dauerhaft sperrt.
+- **Abbrechen = echter No-op.** Bei *Abbrechen* ruft das Skill **weder** `reset-status` **noch**
+  `update-status` — der bestehende Lauf behält seinen Slot unangetastet. Resume (`paused→running`,
+  gleiche Session) durchläuft Step 3.5 **nie**.
+
+Noch **nicht** gebaut ist der volle Multi-Run-Support (echtes paralleles Anzeigen/Verwalten mehrerer
+Läufe); das Netz ist die Absicherung, nicht die Lösung.
 
 **Warum es ohne Umbau nicht mehr als das sein kann — die Ursache.** Der gesamte Zustand eines
 Laufs liegt in **einer einzigen, global festen Datei**: `~/.ui5-modernization-dashboard/state.json`
@@ -239,8 +264,10 @@ die Widget-Aufrufe.
   fortgesetzter Lauf die Branch-Namen eines fremden Laufs); (16) beim Start prüfen, ob für dasselbe
   Projekt schon ein Lauf aktiv ist → ablehnen. **[KRITISCH]** gepaart mit **Stale-Erkennung**:
   Ein abgestürzter Lauf bleibt sonst für immer auf „läuft" stehen, und je besser die Erkennung,
-  desto eher sperrt sie dann fälschlich einen legitimen neuen Lauf. *(Die Start-Prüfung ist bereits
-  als Safety-Net umgesetzt; sie müsste beim vollen Umbau um die Stale-Erkennung ergänzt werden.)*
+  desto eher sperrt sie dann fälschlich einen legitimen neuen Lauf. *(Beides ist bereits als
+  Safety-Net umgesetzt — die Start-Prüfung **mitsamt** Stale-Erkennung (90-min-Schwelle,
+  `isStaleRun()`), siehe oben „Was aktuell umgesetzt ist". Beim vollen Umbau bleibt davon die Regel
+  erhalten; neu hinzu käme nur, die Prüfung pro `runId` statt gegen den einen Slot laufen zu lassen.)*
 - **F. Lebenszyklus/Betrieb** (gab es bei Single-Run nicht) — (18) **Aufräumen** alter
   `runs/*.json` (ohne Verfallsregel wächst die Lauf-Liste zu „Leichen", die Auswahl verrottet);
   (19) neue **Nebenläufigkeits-Flächen** im einen geteilten Server-Prozess (Sperrzeit, Caches,

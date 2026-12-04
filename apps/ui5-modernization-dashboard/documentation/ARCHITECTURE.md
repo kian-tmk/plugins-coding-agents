@@ -405,6 +405,16 @@ Der `modernize-ui5-app`-Skill (`SKILL.md`) orchestriert den gesamten Ablauf:
 > Neueste zuerst. Ein Eintrag pro nennenswerter Änderung. Format: `### JJJJ-MM-TT — Titel`,
 > darunter kurze Stichpunkte. Bei Code-Änderungen gern den Commit-Hash nennen.
 
+### 2026-12-04 — Concurrency-Safety-Net: Start-Prüfung gegen stilles Überschreiben
+
+Der State ist ein **einziger globaler Slot** (`~/.ui5-modernization-dashboard/state.json`). Startete ein zweiter Lauf für ein anderes Projekt, überschrieb sein erster `running`-Push den bestehenden Lauf **still** (`writeState` stuft ihn als `isNewRun` ein) — beide Oberflächen zeigten dann denselben Lauf, und ein `reset`/`merge`-Klick konnte das falsche Repo treffen. Das in Doku/Memory als „umgesetzt" geführte Safety-Net existierte im Code **nicht**; es ist jetzt gebaut (Commit `a70449f`). Siehe `BACKLOG-AND-KNOWN-ISSUES.md §4.1` für die vollständige Einordnung inkl. des noch offenen vollen Multi-Run-Umbaus.
+
+- **Nur Skill-seitig, Server bleibt permissiv.** Neuer **Step 3.5** im `SKILL.md` (vor `reset-status`/erstem `update-status` in Step 4) liest per `get-status` den aktuellen Slot und fragt bei Kollision per `AskUserQuestion`. Bewusst **kein** Hard-Refuse in `writeState`: nur das Skill hat `AskUserQuestion`, und ein Server-Refuse müsste die Resume-/Same-Session-Ausnahmen duplizieren und könnte das Dashboard verklemmen. `writeState`, `reset-status`, `update-status`, `get-status` bleiben verhaltensgleich — **kein neues Tool, kein Schema-Feld**.
+- **Exemptions (fallen ohne Frage durch):** `status` idle/stopped/completed/leer; gleiches `projectPath` (Wiedereinstieg); gleiche `sessionId` (derselbe Lauf pusht erneut). Resume (`paused→running`, gleiche Session) durchläuft Step 3.5 nie.
+- **Lebendig vs. stale.** Entscheidung aus `startedAt`-Alter + best-effort-Probe (CLI: `curl` gegen :3001; Desktop: kein Port → „unklar"). Schwelle **90 min** als `STALE_RUN_MS`; reine Funktion `isStaleRun(state, opts)` in `state-store.ts` (kein I/O) ist die gemeinsame Quelle der Regel, die die Skill-Prosa kodiert. Drei `AskUserQuestion`-Varianten mit kippendem Empfehlungs-Default (aktiv+jung → *Abbrechen*; alt+kein Lebenszeichen → *Wiederverwenden*; unklar → *Abbrechen*). *Abbrechen* ist ein echter No-op (weder `reset-status` noch `update-status`).
+- **Tests (`server.test.ts`):** Unit-Tests für `isStaleRun` (Status-Filter, Schwelle beidseitig, alive-evidence & unparsebares `startedAt` blocken Staleness) + ein `InMemoryTransport`-Test, der die Guard-Effekte belegt (Abbrechen = No-op, Überschreiben = neuer Lauf mit frischem `startedAt`, Resume behält `startedAt`). 25/25 grün.
+- Keine Delivery-Artefakte nötig: die neuen Symbole sind test-only, die Runtime (geliefertes `dist-server/main.js`) ändert sich nicht.
+
 ### 2026-12-03 — „Waiting for you"-Screen an den Half-/Manual-Gates
 
 In half-autonomous und manual wartet der Lauf am Gate darauf, dass der Nutzer im Chat `continue` tippt — aber das Dashboard blieb auf dem „running"-Screen. Ein echter Lauf ließ das Phase-1-Gate wie einen Hänger aussehen: der Agent hatte keine Anweisung, den Wartezustand zu pushen. Commit `030d181` (Schema, Frontend, Skill + gelieferte Artefakte).
