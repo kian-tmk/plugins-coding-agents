@@ -372,8 +372,13 @@ shows "no modernization running" before the first status arrives. Do these three
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 printf '%s\n' "$SESSION_ID" > "${TMPDIR:-/tmp}/ui5-modernization-session.txt"
 
+# Working-tree state at the moment the run starts (still on the original branch,
+# before any branch switch), so the dashboard header shows what it inherited.
+WT_DIRTY=$(cd "$PROJECT_PATH" && git status --porcelain | wc -l | tr -d ' ')
+[ "$WT_DIRTY" = "0" ] && WORKING_TREE="clean" || WORKING_TREE="dirty ($WT_DIRTY files)"
+
 # stage:"started" drives the "Modernization started" screen. No phases yet.
-push_status "{\"status\":\"running\",\"stage\":\"started\",\"sessionId\":\"$SESSION_ID\",\"project\":\"$(basename $PROJECT_PATH)\",\"projectPath\":\"$PROJECT_PATH\",\"startedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+push_status "{\"status\":\"running\",\"stage\":\"started\",\"sessionId\":\"$SESSION_ID\",\"project\":\"$(basename $PROJECT_PATH)\",\"projectPath\":\"$PROJECT_PATH\",\"workingTreeStatus\":\"$WORKING_TREE\",\"startedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 
 Call the `update-status` MCP tool with that payload.

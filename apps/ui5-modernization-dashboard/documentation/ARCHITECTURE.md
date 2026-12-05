@@ -405,6 +405,10 @@ Der `modernize-ui5-app`-Skill (`SKILL.md`) orchestriert den gesamten Ablauf:
 > Neueste zuerst. Ein Eintrag pro nennenswerter Änderung. Format: `### JJJJ-MM-TT — Titel`,
 > darunter kurze Stichpunkte. Bei Code-Änderungen gern den Commit-Hash nennen.
 
+### 2026-12-05 — Working-Tree-Status wird beim Start befüllt
+
+Das bereits verdrahtete Header-Feld `workingTreeStatus` (Schema + UI vorhanden, aber nie gepusht → zeigte immer `—`) wird jetzt im `stage:"started"`-Push der `modernize-ui5-app`-Skill gesetzt: ein einmaliges `git status --porcelain` auf dem Originalbranch liefert `clean` bzw. `dirty (N files)`, das die UI grün bzw. orange einfärbt. Reine Skill-Änderung, keine Server-/Schema-Anpassung.
+
 ### 2026-12-04 — Pause/Stop/Resume: Label-Lebenszyklus, verlässliche Stop-Bestätigung, Activity-Einträge
 
 Kosmetische Nacharbeit am Feedback-Label (`#dashboard-action-status` / `#completed-action-status`, geschrieben über `setActionStatus`) und am Paused-Screen, plus ein Robustheits-Fix für die Stop-Bestätigung. Commits `16ca4ab`, `c780517`, `116d6b8`, `f41305a`. Überwiegend Frontend (`mcp-app.ts`); die Activity-Einträge sind reine Skill-Anweisungen (bestehende `activityEvent`-Mechanik).
