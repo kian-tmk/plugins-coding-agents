@@ -219,6 +219,8 @@ Eine Single-Page-App mit drei HTML-Screens, umgeschaltet nach `state.status`:
 
 Gebaut mit **UI5 Web Components** (`@ui5/webcomponents`, `-fiori`, `-icons`). Gezielte Imports, kein `Assets.js`. Themes (`sap_horizon`/`sap_horizon_dark`) per `registerThemePropertiesLoader`, umgeschaltet nach Host-Context. Responsive Layout (CSS-Media-Queries, Breakpoints 700px/500px).
 
+**Theme-Synchronisation:** Alle UI-Farben — Hintergrund, Text, Borders, Surfaces — sind ausschließlich über SAP-Theme-Variablen (`--sapBackgroundColor`, `--sapTextColor`, `--sapGroup_TitleBorderColor` usw.) gesetzt; keine hardcodierten Farbwerte außerhalb von `:root`-Fallbacks. Das Theme wird an zwei Stellen gesetzt: (1) **Standalone/Browser:** beim Laden per `prefers-color-scheme` (`light` → `sap_horizon`, `dark` → `sap_horizon_dark`) + ein `matchMedia`-Listener, der bei OS-Wechsel nachzieht — solange kein Desktop-Modus aktiv ist. (2) **Desktop:** `handleHostContext` überschreibt das mit dem `ctx.theme`-Wert des Hosts (ebenfalls `sap_horizon`/`sap_horizon_dark`), `applyDocumentTheme` und `applyHostStyleVariables` veredeln es mit host-spezifischen Tokens. Der `body.desktop`-Guard stellt sicher, dass der `matchMedia`-Listener im Desktop-Modus schweigt.
+
 **Polling:** Mode-abhängig — **0,6 s im Standalone-Modus** (`fetch("/api/status")`; dort gibt es keinen Push, der Poll ist der einzige Update-Kanal, und der Datei-Read ist mit ~1–6 ms billig), **1,5 s im MCP-Modus** (`app.callServerTool("get-status")`; nur Heartbeat). Zusätzlich empfängt die UI im MCP-Modus jeden `update-status`-Aufruf sofort über `app.ontoolresult` (Push, nicht Poll) — deshalb braucht der MCP-Poll kein enges Intervall. Konstanten: `POLL_DELAY_STANDALONE_MS`/`POLL_DELAY_MCP_MS`; die Backoff-Logik setzt via `healthyPollDelay()` auf den modus-korrekten Wert zurück.
 
 **Eager pre-fetch:** Beim Laden holt die UI per `fetch("/api/status")` sofort den State, noch bevor `app.connect()` abgeschlossen ist — so sieht der Nutzer den aktuellen Screen ohne Wartezeit auf den MCP-Handshake.
@@ -404,6 +406,10 @@ Der `modernize-ui5-app`-Skill (`SKILL.md`) orchestriert den gesamten Ablauf:
 
 > Neueste zuerst. Ein Eintrag pro nennenswerter Änderung. Format: `### JJJJ-MM-TT — Titel`,
 > darunter kurze Stichpunkte. Bei Code-Änderungen gern den Commit-Hash nennen.
+
+### 2026-12-07 — Theme folgt dem Host: prefers-color-scheme im Browser, Host-Context im Desktop
+
+Alle UI-Farben (Hintergrund, Text, Borders, Surfaces) verwenden ausschließlich SAP-Theme-Variablen (`--sapBackgroundColor`, `--sapTextColor`, `--sapGroup_TitleBorderColor` usw.); keine hardcodierten Farbwerte mehr außerhalb der `:root`-Fallbacks. Das initiale Theme im Standalone/Browser-Modus folgt jetzt `prefers-color-scheme` statt immer `sap_horizon_dark` zu setzen. Ein `matchMedia`-Listener zieht bei OS-seitigem Wechsel nach, schweigt aber im Desktop-Modus (`body.desktop`). Im Desktop bleibt `handleHostContext` maßgeblich.
 
 ### 2026-12-05 — Working-Tree-Status wird beim Start befüllt
 

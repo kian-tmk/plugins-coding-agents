@@ -72,6 +72,26 @@ Systemvariable fixiert ist.
 Kleinere Gimmicks, die man ergänzen könnte: eine **Schätzung der verbleibenden Laufzeit** und eine
 **Nutzerbenachrichtigung bei vollendetem Lauf**. Als Ausblick notiert, nicht eingeplant.
 
+### 2.2 Erweiterte Theme-Unterstützung & Dark/Light-Toggle `[ ]`
+
+**Aktueller Stand:** Das Dashboard folgt dem Host-Theme automatisch — im Browser per
+`prefers-color-scheme`, im Desktop per `handleHostContext`. Hell- und Dunkel-Modus sind beide
+voll verwendbar; die App passt sich bei einem OS-seitigen Wechsel live an. Weitere
+SAP-Horizons-Themes (z.B. `sap_horizon_hcb`/`sap_horizon_hcw` für High Contrast) sind im Theme-
+Registrierungsaufruf noch nicht geladen, könnten aber analog ergänzt werden — reine kosmetische
+Entscheidung, kein strukturelles Hindernis.
+
+**Mögliche Erweiterungen:**
+- **Zusätzliche Themes** (High Contrast Black/White, Morning Horizon): Themes über
+  `registerThemePropertiesLoader` registrieren, `resolveStandaloneTheme()` und `handleHostContext`
+  um die neuen Themennamen erweitern.
+- **Dark/Light-Toggle innerhalb der MCP-App** (unabhängig vom OS/Host): Ein kleiner Toggle-Button
+  (z.B. in der App-Footer-Leiste oder im Header) könnte zwischen `sap_horizon` und
+  `sap_horizon_dark` wechseln und die Präferenz in `sessionStorage` halten. Im Desktop würde
+  dieser Toggle den Host-Context temporär übersteuern — was technisch möglich, aber semantisch
+  fraglich ist (der Host kommuniziert seine Theme-Präferenz bewusst). Für den CLI/Browser-Modus
+  wäre es natürlicher.
+
 ---
 
 ## 3. Bewusst nicht umgesetzt (Scope / Sinn)
