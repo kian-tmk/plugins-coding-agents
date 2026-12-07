@@ -82,9 +82,18 @@ import "@ui5/webcomponents-icons/dist/play.js";
 import "@ui5/webcomponents-icons/dist/detail-view.js";
 import "@ui5/webcomponents-icons/dist/quality-issue.js";
 
-// Standalone / fallback default: dark. Overridden by handleHostContext on MCP connect.
+// Standalone / fallback default: follow the browser's prefers-color-scheme.
+// In Desktop mode handleHostContext overrides this with the host's actual theme.
 // Must come AFTER all registerThemePropertiesLoader calls so the theme can resolve.
-setTheme("sap_horizon_dark");
+function resolveStandaloneTheme(): "sap_horizon" | "sap_horizon_dark" {
+  return window.matchMedia("(prefers-color-scheme: light)").matches
+    ? "sap_horizon"
+    : "sap_horizon_dark";
+}
+setTheme(resolveStandaloneTheme());
+window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+  if (!document.body.classList.contains("desktop")) setTheme(resolveStandaloneTheme());
+});
 
 // ── Types ────────────────────────────────────────────────────────────────────
 

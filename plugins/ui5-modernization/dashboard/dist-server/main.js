@@ -61605,7 +61605,7 @@ var SERVER_FILE = fileURLToPath(import.meta.url);
 var PROJECT_DIR = SERVER_FILE.endsWith(".ts") ? path2.dirname(SERVER_FILE) : path2.resolve(path2.dirname(SERVER_FILE), "..");
 var DIST_DIR = path2.join(PROJECT_DIR, "dist");
 var resourceUri = "ui://ui5-modernization/mcp-app.html";
-var SERVER_BUILD = true ? "c780517 \xB7 2026-12-04T17:08" : "dev";
+var SERVER_BUILD = true ? "b79ffa9 \xB7 2026-12-07T13:43" : "dev";
 async function writeState2(stateFile, patch) {
   const existing = await readState(stateFile) ?? {};
   const resuming = patch.status === "running" && existing.status === "paused";
