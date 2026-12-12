@@ -129,7 +129,82 @@ test("early-run stage is tracked then cleared once phases arrive", async (t) => 
   // Once a phase actually starts (running + currentPhase 1), the server drops stage so
   // the live phase view takes over.
   await client.callTool({ name: "update-status", arguments: { status: "running", currentPhase: 1, phases: [{ id: 1, name: "P1", status: "running" }] } });
-  assert.equal((await get()).stage, null, "stage cleared once a phase is running");
+  const afterStart = await get();
+  assert.equal(afterStart.stage, null, "stage cleared once a phase is running");
+  // The push above carried only phase 1, but the server merges phases by id, so phase 2
+  // must survive (pending) — a short push must not collapse the stepper.
+  assert.equal(afterStart.phases.length, 2, "phase 2 preserved across a 1-element push");
+  assert.equal(afterStart.phases[0].status, "running");
+  assert.equal(afterStart.phases[1].id, 2);
+  assert.equal(afterStart.phases[1].status, "pending", "phase 2 stays pending");
+});
+
+test("phases merge by id across incremental pushes", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "ui5-phasemerge-test-"));
+  const server = createServer({ stateFile: path.join(directory, "state.json") });
+  const client = new Client({ name: "phasemerge-test", version: "1.0.0" });
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  const get = async () => (await client.callTool({ name: "get-status", arguments: {} })).structuredContent as Record<string, any>;
+
+  // New run: push the full 6 pending phases.
+  const sixPending = Array.from({ length: 6 }, (_, i) => ({ id: i + 1, name: `P${i + 1}`, status: "pending" }));
+  await client.callTool({ name: "update-status", arguments: { status: "running", project: "x", projectPath: "/x", linterBaseline: 10, currentPhase: 0, phases: sixPending } });
+  assert.equal((await get()).phases.length, 6);
+
+  // Push phase 1 only, completed with duration + commit.
+  await client.callTool({ name: "update-status", arguments: { status: "running", currentPhase: 1, phases: [{ id: 1, name: "P1", status: "completed", durationSeconds: 42, commit: "abc1234" }] } });
+  // Push phase 2 only, running.
+  await client.callTool({ name: "update-status", arguments: { status: "running", currentPhase: 2, phases: [{ id: 2, name: "P2", status: "running" }] } });
+
+  const s = await get();
+  assert.equal(s.phases.length, 6, "all six phases survive incremental pushes");
+  assert.deepEqual(s.phases.map((p: any) => p.id), [1, 2, 3, 4, 5, 6], "ordered by id");
+  assert.equal(s.phases[0].status, "completed");
+  assert.equal(s.phases[0].durationSeconds, 42, "phase 1 duration retained");
+  assert.equal(s.phases[0].commit, "abc1234", "phase 1 commit retained");
+  assert.equal(s.phases[1].status, "running");
+  assert.equal(s.phases[5].status, "pending", "phase 6 (Documentation) still pending");
+
+  // A later tiny push for phase 1 that omits duration must NOT blank it out.
+  await client.callTool({ name: "update-status", arguments: { status: "running", currentPhase: 2, phases: [{ id: 1, name: "P1", status: "completed" }] } });
+  const s2 = await get();
+  assert.equal(s2.phases[0].durationSeconds, 42, "duration survives a push that omits it (null-skip rule)");
+  assert.equal(s2.phases[0].commit, "abc1234", "commit survives too");
+});
+
+test("a new run replaces the phases array wholesale", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "ui5-phasereplace-test-"));
+  const server = createServer({ stateFile: path.join(directory, "state.json") });
+  const client = new Client({ name: "phasereplace-test", version: "1.0.0" });
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  const get = async () => (await client.callTool({ name: "get-status", arguments: {} })).structuredContent as Record<string, any>;
+
+  // Run A: six phases.
+  const sixPending = Array.from({ length: 6 }, (_, i) => ({ id: i + 1, name: `P${i + 1}`, status: "pending" }));
+  await client.callTool({ name: "update-status", arguments: { status: "running", project: "a", projectPath: "/a", phases: sixPending } });
+  await client.callTool({ name: "stop-status", arguments: {} });
+
+  // A fresh run (stopped → running is a new run) pushes only three phases. The by-id
+  // merge must NOT apply here — the new run's array replaces the old one entirely.
+  const threePending = Array.from({ length: 3 }, (_, i) => ({ id: i + 1, name: `Q${i + 1}`, status: "pending" }));
+  await client.callTool({ name: "update-status", arguments: { status: "running", project: "b", projectPath: "/b", phases: threePending } });
+  const s = await get();
+  assert.equal(s.phases.length, 3, "new run starts from its own phases, no leftover from run A");
+  assert.equal(s.phases[0].name, "Q1");
 });
 
 test("stop-status marks the run stopped while preserving progress", async (t) => {

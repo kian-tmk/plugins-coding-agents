@@ -1345,12 +1345,45 @@ Instructions:
 Push phase 6 start:
 
 ```bash
-push_status "{\"status\":\"running\",\"currentPhase\":6,\"currentActivity\":\"Phase 6: Documentation\",\"phaseStartedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"phases\":$PHASES_JSON}"
+PHASE_6_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+PHASES_JSON=$(echo "$PHASES_JSON" | python3 -c "
+import json, sys
+phases = json.load(sys.stdin)
+for p in phases:
+    if p['id'] == 6:
+        p['status'] = 'running'
+print(json.dumps(phases))
+")
+push_status "{\"status\":\"running\",\"currentPhase\":6,\"currentActivity\":\"Phase 6: Documentation\",\"phaseStartedAt\":\"$PHASE_6_STARTED_AT\",\"phases\":$PHASES_JSON}"
 ```
 
 Create `MODERNIZATION-ISSUES.md` and `MODERNIZATION-REPORT.md` using templates in `references/documentation-templates.md`.
 
 Commit: `docs: add modernization report and issues`
+
+**Mark phase 6 completed** before the final push — otherwise the Documentation phase never
+shows as done in the stepper or the summary table. Fill in its metrics the same way as the fix
+phases (the by-id merge on the server tolerates a partial push, but send the full array anyway):
+
+```bash
+COMMIT_6=$(git rev-parse --short HEAD)
+COMMIT_MSG_6=$(git log -1 --pretty=%s)
+FILES_6=$(git diff-tree --no-commit-id -r --name-only HEAD | wc -l | tr -d ' ')
+PHASE_6_START_TS=$(date -d "$PHASE_6_STARTED_AT" +%s 2>/dev/null || python3 -c "from datetime import datetime; print(int(datetime.fromisoformat('${PHASE_6_STARTED_AT}'.replace('Z','+00:00')).timestamp()))")
+DURATION_6=$(( $(date +%s) - PHASE_6_START_TS ))
+PHASES_JSON=$(echo "$PHASES_JSON" | python3 -c "
+import json, sys
+phases = json.load(sys.stdin)
+for p in phases:
+    if p['id'] == 6:
+        p['status'] = 'completed'
+        p['filesChanged'] = $FILES_6
+        p['commit'] = '$COMMIT_6'
+        p['commitMessage'] = '$COMMIT_MSG_6'
+        p['durationSeconds'] = $DURATION_6
+print(json.dumps(phases))
+")
+```
 
 Push run completion after the docs commit:
 

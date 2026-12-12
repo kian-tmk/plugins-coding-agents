@@ -120,6 +120,52 @@ interface PhaseState {
   durationSeconds: number | null;
 }
 
+// The modernization workflow always has these six phases (five fix phases + a final
+// Documentation pass), matching the skill's phases schema. The dashboard renders the
+// stepper from the pushed `phases` array; if a push ever carries a short array (e.g.
+// only the phases that changed), we reconcile against this template so the stepper
+// never shows fewer circles than the run actually has, and the Documentation phase
+// is present even before it is pushed. Order matches the id sequence 1..6.
+const EXPECTED_PHASES: ReadonlyArray<{ id: number; name: string }> = [
+  { id: 1, name: "Mechanical Baseline" },
+  { id: 2, name: "Foundation" },
+  { id: 3, name: "Module System & Globals" },
+  { id: 4, name: "Deprecated APIs" },
+  { id: 5, name: "CSP Compliance" },
+  { id: 6, name: "Documentation" },
+];
+
+// Fill in any missing expected phase as a pending placeholder so the stepper is
+// always complete once a run is live. Phases actually present in the state win
+// (including ids beyond the template, should they ever appear). Returns the input
+// unchanged when there are no phases yet (idle/early screens must stay empty).
+function reconcilePhases(phases: PhaseState[]): PhaseState[] {
+  if (!Array.isArray(phases) || phases.length === 0) return phases;
+  const byId = new Map<number, PhaseState>();
+  for (const expected of EXPECTED_PHASES) {
+    byId.set(expected.id, {
+      id: expected.id,
+      name: expected.name,
+      description: "",
+      status: "pending",
+      gateStatus: "idle",
+      gateDurationSeconds: null,
+      gateTestsPassed: null,
+      gateTestsTotal: null,
+      gateNote: null,
+      findingsBefore: null,
+      findingsAfter: null,
+      filesChanged: null,
+      commit: null,
+      commitMessage: null,
+      skills: [],
+      durationSeconds: null,
+    });
+  }
+  for (const p of phases) byId.set(p.id, p);
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
 interface DeferredIssue {
   file: string;
   rule: string;
@@ -606,15 +652,18 @@ function renderDashboard(state: ModernizationState) {
   }
   setText("pf-baseline", `${state.linterBaseline ?? 0} findings`);
 
-  // Stepper
-  buildStepper(state.phases);
+  // Stepper — reconcile against the expected 6-phase template so a short phases push
+  // can't collapse the stepper and the Documentation phase is always shown.
+  const reconciledPhases = reconcilePhases(state.phases);
+  buildStepper(reconciledPhases);
 
   // Current phase info
   const activePhase = state.phases.find((p) => p.status === "running")
     ?? state.phases[state.currentPhase - 1]
     ?? state.phases[0];
 
-  setText("phase-label", `Phase ${activePhase?.id ?? "—"} of ${state.phases.length}`);
+  const phaseCount = Math.max(reconciledPhases.length, state.phases.length);
+  setText("phase-label", `Phase ${activePhase?.id ?? "—"} of ${phaseCount}`);
   setText("phase-title", activePhase?.name ?? "—");
 
   // Progress indicator

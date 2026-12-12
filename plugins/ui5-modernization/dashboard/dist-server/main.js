@@ -74312,7 +74312,7 @@ var SERVER_FILE = fileURLToPath(import.meta.url);
 var PROJECT_DIR = SERVER_FILE.endsWith(".ts") ? path2.dirname(SERVER_FILE) : path2.resolve(path2.dirname(SERVER_FILE), "..");
 var DIST_DIR = path2.join(PROJECT_DIR, "dist");
 var resourceUri = "ui://ui5-modernization/mcp-app.html";
-var SERVER_BUILD = true ? "1796673 \xB7 2026-12-12T15:31" : "dev";
+var SERVER_BUILD = true ? "4c76172 \xB7 2026-12-12T15:38" : "dev";
 async function writeState2(stateFile, patch) {
   const existing = await readState(stateFile) ?? {};
   const resuming = patch.status === "running" && existing.status === "paused";
@@ -74321,6 +74321,27 @@ async function writeState2(stateFile, patch) {
   const { startedAt: _started, phaseStartedAt: _phase, completedAt: _completed, stoppedAt: _stopped, mergedAt: _merged, ...fields } = patch;
   const clearStale = isNewRun && existing.stopRequested ? { stopRequested: null } : {};
   const merged = isNewRun ? { ...clearStale, ...fields, startedAt: now } : { ...existing, ...fields, startedAt: existing.startedAt };
+  if (!isNewRun && Array.isArray(fields.phases)) {
+    const incoming = fields.phases;
+    const prior = Array.isArray(existing.phases) ? existing.phases : [];
+    const allHaveId = incoming.every((p) => typeof p.id === "number");
+    if (prior.length > 0 && allHaveId) {
+      const byId = /* @__PURE__ */ new Map();
+      for (const p of prior) if (typeof p.id === "number") byId.set(p.id, { ...p });
+      for (const p of incoming) {
+        const id = p.id;
+        const base = byId.get(id) ?? {};
+        const next = { ...base };
+        for (const [k, v2] of Object.entries(p)) {
+          if (v2 !== null && v2 !== void 0) next[k] = v2;
+        }
+        byId.set(id, next);
+      }
+      merged.phases = [...byId.values()].sort(
+        (a3, b) => a3.id - b.id
+      );
+    }
+  }
   const phaseChanged = fields.currentPhase !== void 0 && (isNewRun || fields.currentPhase !== existing.currentPhase);
   if (phaseChanged) merged.phaseStartedAt = Number(fields.currentPhase) > 0 ? now : null;
   if (fields.status === "completed" && existing.status !== "completed") merged.completedAt = now;

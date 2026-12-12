@@ -49,6 +49,41 @@ async function writeState(stateFile: string, patch: Record<string, unknown>): Pr
   const merged: Record<string, unknown> = isNewRun
     ? { ...clearStale, ...fields, startedAt: now }
     : { ...existing, ...fields, startedAt: existing.startedAt };
+
+  // Merge the `phases` array BY ID instead of letting the shallow spread above replace
+  // it wholesale. The skill is supposed to carry the full phases array on every push,
+  // but a push that sends only a subset (e.g. just the phase that changed) would
+  // otherwise collapse the dashboard stepper — and later fields the push omits
+  // (durationSeconds, commit) would be lost. On a NEW run the phases come fresh from
+  // the patch, so only reconcile within the same run. Like activityHistory, the server
+  // owns the canonical array so a tiny push is safe.
+  if (!isNewRun && Array.isArray(fields.phases)) {
+    const incoming = fields.phases as Record<string, unknown>[];
+    const prior = Array.isArray(existing.phases) ? existing.phases as Record<string, unknown>[] : [];
+    // If any incoming phase lacks a numeric id we can't merge safely — fall back to
+    // the already-applied replace (merged.phases === fields.phases).
+    const allHaveId = incoming.every(p => typeof p.id === "number");
+    if (prior.length > 0 && allHaveId) {
+      const byId = new Map<number, Record<string, unknown>>();
+      for (const p of prior) if (typeof p.id === "number") byId.set(p.id, { ...p });
+      for (const p of incoming) {
+        const id = p.id as number;
+        const base = byId.get(id) ?? {};
+        // Overlay the incoming object's keys, but skip null/undefined so a later tiny
+        // push (e.g. only {id, status}) can't blank out commit/durationSeconds set by
+        // an earlier push. Real values 0 / "" / false still win.
+        const next: Record<string, unknown> = { ...base };
+        for (const [k, v] of Object.entries(p)) {
+          if (v !== null && v !== undefined) next[k] = v;
+        }
+        byId.set(id, next);
+      }
+      merged.phases = [...byId.values()].sort(
+        (a, b) => (a.id as number) - (b.id as number),
+      );
+    }
+  }
+
   const phaseChanged = fields.currentPhase !== undefined
     && (isNewRun || fields.currentPhase !== existing.currentPhase);
   if (phaseChanged) merged.phaseStartedAt = Number(fields.currentPhase) > 0 ? now : null;
