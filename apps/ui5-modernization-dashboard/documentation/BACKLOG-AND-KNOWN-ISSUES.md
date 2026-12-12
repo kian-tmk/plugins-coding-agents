@@ -72,7 +72,58 @@ Systemvariable fixiert ist.
 Kleinere Gimmicks, die man ergänzen könnte: eine **Schätzung der verbleibenden Laufzeit** und eine
 **Nutzerbenachrichtigung bei vollendetem Lauf**. Als Ausblick notiert, nicht eingeplant.
 
-### 2.2 Erweiterte Theme-Unterstützung & Dark/Light-Toggle `[ ]`
+### 2.2 Heartbeat: echtes Lebenszeichen statt Git-Aktivität `[ ]`
+
+**Problem.** Die „Running / Waiting"-Anzeige leitet sich heute allein aus **Git-Aktivität** ab
+(`lastGitActivityAt`), die ein **Server-Poller alle 5 s** aus dem Projektverzeichnis zieht
+(`main.ts:32-91`): `git log --since=<startedAt>` (neue Commits), `git diff --name-only HEAD`
+(geänderte Dateien) und `git ls-files --others` (untracked). Das Frontend zeigt „Waiting", wenn
+`status==="running"`, aber seit **>90 s** keine Git-Aktivität (`mcp-app.ts:631-633` **und**
+`2152-2153` — dieselbe Logik **doppelt**). Git ist ein **schlechter Proxy** für „arbeitet der Agent
+noch?": Es gibt lange, völlig legitime Phasen **ohne** Diff (Linter-Analyse in Phase 0,
+Verifikations-Gates/Tests, Lesen/Suchen/Planen, Sub-Agents vor dem ersten Write) → Fehlalarm
+„Waiting", obwohl der Agent lebt. Umgekehrt: hängt der Agent mit **dreckigem** Working Tree, ist
+`modifiedFiles.length > 0` dauerhaft wahr (ein **Level**, kein Event, `main.ts:82`) → ewig „Running",
+obwohl tot. Ziel: ein **passives** Signal, das die **Agentenaktivität selbst** abbildet (lebt noch /
+abgebrochen), **ohne** dass der Agent aktiv etwas pushen muss.
+
+**Struktur-bedingte Weggabelung (am Code verifiziert).** Welches passive Signal überhaupt existiert,
+hängt am **Transport-Modus**, in dem der Server läuft:
+- **stdio-Modus** (CLI-Agent, `--stdio`, `main.ts:293-295`): Der Server ist **Kindprozess der
+  Claude-Session**. Das ist das **realste** Lebenszeichen überhaupt — kein Proxy:
+  - **`process.stdin` `end`/`close`**: Endet oder bricht die Session ab, schließt der Transport
+    stdin → Lauf sofort als **abgebrochen** markieren (nicht nur „waiting"). Exakteste
+    Abbruch-Erkennung, die es gibt.
+  - **`process.getppid()`-Watch** (Intervall): Wechselt der Eltern-PID auf `1` (reparented) oder
+    existiert nicht mehr → Session-Prozess ist weg → **abgebrochen**. Fängt harte Kills ab, die
+    stdin nicht sauber schließen.
+- **HTTP-Modus** (Desktop/launchd-Worker, `main.ts:239-269`): Der Server **überlebt die Session**
+  und baut **pro MCP-Request** Server+Transport neu auf und wieder ab (`res.on("close")` feuert nach
+  *jedem* Request, **nicht** beim Session-Ende). Es gibt **kein Prozess-Band**, nur die `sessionId`
+  (UUID, **kein** PID). Passiver Puls hier: **Zeitstempel bei jedem eingehenden MCP-Request** vom
+  Agenten-Transport (`lastAgentContactAt`, gesetzt **im Request-Handler** — ohne bewussten Push des
+  Agenten); bleibt der Takt trotz `status==="running"` aus → wahrscheinlich tot. Optional ergänzend
+  ein PID-Check, falls die Session lokal auffindbar ist.
+
+**Umsetzungsskizze.**
+- **State:** neues Feld `liveness` (`live` | `idle-quiet` | `likely-dead`) + `lastAgentContactAt` in
+  `state-schema.ts` (und Interface in `mcp-app.ts`). Der **Server** leitet `liveness` ab, das
+  Frontend liest **nur noch dieses Feld** — beseitigt die doppelte 90-s-Rechnung an zwei Call-Sites.
+- **Frontend-Mapping:** `live` → „Running" (Spinner); `idle-quiet` → „Running · ruhig" (**kein**
+  Alarm — Agent lebt, arbeitet gerade nur nicht an Dateien); `likely-dead` → „Lauf abgebrochen?"
+  (bestehender Stale-Screen). Der qualitative Gewinn: **„lebt, aber still"** (Linter/Gate/Planen →
+  kein Fehlalarm) wird von **„Prozess ist weg"** (echter Abbruch) unterschieden.
+- **Git bleibt als Anzeige** (geänderte Dateien/Commits sind nützlich), zählt aber **nicht mehr als
+  Heartbeat**. Der Level-Trigger `modifiedFiles.length > 0` (`main.ts:82`) sollte dann durch eine
+  echte Delta-Erkennung (Datei-Set seit letztem Poll geändert) ersetzt werden, damit ein dreckiger,
+  stillstehender Tree nicht fälschlich als „aktiv" gilt.
+
+**Offene Punkte:** (a) Schwelle für `idle-quiet`→`likely-dead` ggf. **phasenabhängig** (Gate/Linter
+großzügiger als Edit-Phasen); (b) im HTTP-Modus ist der Request-Takt nur so dicht wie das
+Frontend-Polling + die tatsächlichen Agent-Tool-Calls — in reinen „Nur-Lesen"-Phasen ohne
+`update-status` kann der Puls dünn werden, daher Schwelle nicht zu knapp wählen.
+
+### 2.3 Erweiterte Theme-Unterstützung & Dark/Light-Toggle `[ ]`
 
 **Aktueller Stand:** Das Dashboard folgt dem Host-Theme automatisch — im Browser per
 `prefers-color-scheme`, im Desktop per `handleHostContext`. Hell- und Dunkel-Modus sind beide

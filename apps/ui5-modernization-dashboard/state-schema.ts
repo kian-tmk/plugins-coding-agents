@@ -26,7 +26,7 @@ export const stateSchema = z.object({
   deferredIssues: z.array(z.object({
     file: z.string(), rule: z.string(), message: z.string(), reason: z.string(),
   })),
-  reportPath: z.string(), issuesPath: z.string(),
+  reportPath: z.string().nullable(), issuesPath: z.string().nullable(),
   serverBuild: z.string().describe("Server build identity; read-only, for stale-runtime detection."),
   startedAt: z.string().nullable().describe("Server-managed run start time; omit from updates."),
   completedAt: z.string().nullable().describe("Server-managed completion time; omit from updates."),
