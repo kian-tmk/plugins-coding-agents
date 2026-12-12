@@ -561,6 +561,42 @@ test("reset-app switches the repo back to the original branch and keeps the work
   assert.equal(afterReset?.lastOutcome?.workBranch, workBranch);
 });
 
+test("reset-app refuses a run whose recorded branch name is option-like (no git mutation)", async (t) => {
+  const repo = await mkdtemp(path.join(tmpdir(), "ui5-reset-inject-repo-"));
+  const stateDir = await mkdtemp(path.join(tmpdir(), "ui5-reset-inject-state-"));
+  const stateFile = path.join(stateDir, "state.json");
+  const { workBranch } = await makeRepo(repo);
+
+  const server = createServer({ stateFile });
+  const client = new Client({ name: "reset-inject-test", version: "1.0.0" });
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    await rm(repo, { recursive: true, force: true });
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+
+  // A hostile/malformed state records an originalBranch that git would parse as a
+  // flag rather than a ref. reset-app must refuse before running any git command.
+  await client.callTool({
+    name: "update-status",
+    arguments: { status: "running", projectPath: repo, originalBranch: "--upload-pack=touch pwned", workBranch, linterBaseline: 10 },
+  });
+  await client.callTool({ name: "stop-status", arguments: {} });
+
+  const git = (args: string[]) => execFileAsync("git", args, { cwd: repo });
+  assert.equal((await git(["rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim(), workBranch, "still on work branch");
+
+  const reset = await client.callTool({ name: "reset-app", arguments: {} });
+  assert.equal(reset.isError, true, "reset refuses an option-like branch name");
+  // No git mutation happened: still on the work branch, dashboard untouched.
+  assert.equal((await git(["rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim(), workBranch, "repo not switched");
+  assert.equal((await client.callTool({ name: "get-status", arguments: {} })).structuredContent?.status, "stopped");
+});
+
 test("reset-app refuses cleanly when no branches were recorded", async (t) => {
   const stateDir = await mkdtemp(path.join(tmpdir(), "ui5-reset-none-"));
   const stateFile = path.join(stateDir, "state.json");

@@ -6,6 +6,7 @@ import {
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps";
 import { marked } from "marked";
+import DOMPurify from "dompurify";
 import "./mcp-app.css";
 
 // ── UI5 Web Components ─────────────────────────────────────────────────────────
@@ -2257,7 +2258,10 @@ async function openMarkdown(filePath: string, title: string) {
       const res = await fetch(`http://localhost:3001/files/${encodeURIComponent(filename)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
-      mdBody.innerHTML = await marked.parse(text) as string;
+      // Report markdown comes from an arbitrary modernized repo — sanitize the
+      // rendered HTML before it touches innerHTML so a crafted report can't run
+      // script in the dashboard origin.
+      mdBody.innerHTML = DOMPurify.sanitize(await marked.parse(text) as string);
       return;
     }
     // Claude Desktop: call get-file tool via MCP
@@ -2270,7 +2274,7 @@ async function openMarkdown(filePath: string, title: string) {
       const reason: string = result?.content?.[0]?.text || "the file could not be read";
       throw new Error(reason);
     }
-    mdBody.innerHTML = await marked.parse(content) as string;
+    mdBody.innerHTML = DOMPurify.sanitize(await marked.parse(content) as string);
   } catch (err) {
     mdBody.innerHTML = `<div class="md-error">Could not load the file.<br><small>${escapeHtml(String(err))}</small>`
       + `<br><small>You can open it directly: <code>${escapeHtml(filePath)}</code></small></div>`;

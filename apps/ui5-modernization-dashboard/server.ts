@@ -141,6 +141,23 @@ export interface ResetAppResult {
   message: string;
 }
 
+// Reject branch names that git would parse as an option (leading "-") or that are
+// otherwise malformed. workBranch is agent-created and originalBranch is whatever
+// branch the user was on, so this guards against a name like "-X"/"--upload-pack=…"
+// being read from state and treated as a git flag. Mirrors the core rules of
+// `git check-ref-format` without shelling out. Used alongside a "--" end-of-options
+// separator on the git calls below (belt and suspenders).
+function isValidBranchName(name: string): boolean {
+  if (!name || name.length > 255) return false;
+  if (name.startsWith("-")) return false;              // never parse as an option
+  if (name.startsWith("/") || name.endsWith("/")) return false;
+  if (name.endsWith(".") || name.endsWith(".lock")) return false;
+  if (name.includes("..") || name.includes("//") || name.includes("@{")) return false;
+  // Control chars, space, and the characters git explicitly forbids in ref names.
+  if (/[\x00-\x20\x7f ~^:?*[\\]/.test(name)) return false;
+  return true;
+}
+
 // Switch back to the user's original branch, undoing the whole modernization run.
 // The work branch is kept by default so nothing is lost — it is the backup.
 // Shared by the reset-app MCP tool and the POST /api/reset-app route.
@@ -157,6 +174,13 @@ export async function resetApp(
       ok: false,
       message: "Cannot reset: the run did not record a project path, original branch and work branch. "
         + "Nothing was changed in git.",
+    };
+  }
+
+  if (!isValidBranchName(originalBranch) || !isValidBranchName(workBranch)) {
+    return {
+      ok: false,
+      message: "Cannot reset: the recorded branch names are invalid. Nothing was changed in git.",
     };
   }
 
@@ -198,7 +222,7 @@ export async function resetApp(
       // nothing to switch to here — just remove the worktree. The work branch stays as backup.
       await execFileAsync("git", ["-C", worktreeRoot, "worktree", "remove", projectPath], { timeout: 10000 });
     } else {
-      await git(["checkout", originalBranch]);
+      await git(["checkout", originalBranch, "--"]);
     }
   } catch (error) {
     return { ok: false, message: `Cannot reset: failed to switch to '${originalBranch}' (${(error as Error).message}).` };
@@ -211,8 +235,8 @@ export async function resetApp(
     // After `worktree remove` the projectPath checkout is gone, so delete the branch
     // from the root repo; a normal checkout deletes it in place.
     const deleteBranch = worktreeRoot
-      ? () => execFileAsync("git", ["-C", worktreeRoot, "branch", "-D", workBranch], { timeout: 10000 })
-      : () => git(["branch", "-D", workBranch]);
+      ? () => execFileAsync("git", ["-C", worktreeRoot, "branch", "-D", "--", workBranch], { timeout: 10000 })
+      : () => git(["branch", "-D", "--", workBranch]);
     try {
       await deleteBranch();
       note = worktreeRoot
@@ -251,6 +275,13 @@ export async function mergeApp(
     return {
       ok: false,
       message: "Cannot merge: the run did not record a project path, original branch and work branch.",
+    };
+  }
+
+  if (!isValidBranchName(originalBranch) || !isValidBranchName(workBranch)) {
+    return {
+      ok: false,
+      message: "Cannot merge: the recorded branch names are invalid. Nothing was changed in git.",
     };
   }
 
@@ -297,7 +328,7 @@ export async function mergeApp(
     // hold the work branch), so merge directly there without any checkout dance.
     const rootGit = (args: string[]) => execFileAsync("git", ["-C", worktreeRoot, ...args], { timeout: 10000 });
     try {
-      await rootGit(["merge", "--no-ff", workBranch, "-m", commitMessage]);
+      await rootGit(["merge", "--no-ff", "-m", commitMessage, "--", workBranch]);
     } catch (error) {
       await rootGit(["merge", "--abort"]).catch(() => {});
       return { ok: false, message: `Merge failed (${(error as Error).message}). The merge was aborted; '${originalBranch}' is unchanged.` };
@@ -306,10 +337,10 @@ export async function mergeApp(
     await execFileAsync("git", ["-C", worktreeRoot, "worktree", "remove", projectPath], { timeout: 10000 }).catch(() => {});
   } else {
     try {
-      await git(["checkout", originalBranch]);
-      await git(["merge", "--no-ff", workBranch, "-m", commitMessage]);
+      await git(["checkout", originalBranch, "--"]);
+      await git(["merge", "--no-ff", "-m", commitMessage, "--", workBranch]);
     } catch (error) {
-      await git(["checkout", workBranch]).catch(() => {});
+      await git(["checkout", workBranch, "--"]).catch(() => {});
       return { ok: false, message: `Merge failed (${(error as Error).message}). Repository is back on '${workBranch}'.` };
     }
   }

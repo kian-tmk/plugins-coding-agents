@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { marked } from "marked";
+import sanitizeHtml from "sanitize-html";
 import { createServer, resetApp, mergeApp, resumeApp, SERVER_BUILD } from "./server.js";
 import { readState, saveState, STATE_FILE } from "./state-store.js";
 
@@ -98,8 +99,17 @@ async function startStreamableHTTPServer(
   factory: () => McpServer,
 ): Promise<void> {
   const port = parseInt(process.env.PORT ?? "3001", 10);
-  const app = createMcpExpressApp({ host: "0.0.0.0" });
-  app.use(cors());
+  const HOST = "127.0.0.1";
+  // Bind to loopback only. Passing host "127.0.0.1" (not "0.0.0.0") also makes
+  // createMcpExpressApp enable its built-in DNS-rebinding (Host header) and Origin
+  // validation automatically — without it, any machine on the LAN could reach the
+  // unauthenticated state-mutating /api/* routes, and a malicious web page could
+  // POST to them via DNS rebinding. See the package's CreateMcpExpressAppOptions.
+  const app = createMcpExpressApp({ host: HOST });
+  // Restrict CORS to the dashboard's own loopback origins instead of the previous
+  // wide-open `cors()` (Access-Control-Allow-Origin: *), which let any site read
+  // API responses cross-origin.
+  app.use(cors({ origin: [`http://127.0.0.1:${port}`, `http://localhost:${port}`] }));
   // Parse JSON bodies for the REST API routes (e.g. /api/stop { reason }).
   app.use("/api", express.json());
 
@@ -133,8 +143,31 @@ async function startStreamableHTTPServer(
     try {
       const content = await fs.readFile(filepath, "utf-8");
       if (filename.endsWith(".md")) {
-        const html = await marked(content);
+        // The report/issues markdown is generated while modernizing an arbitrary
+        // repo, so it is attacker-influenceable. marked passes raw HTML through by
+        // default — sanitize it so an <img onerror=…>/<script> in a report cannot
+        // run in this loopback origin (which also fronts the state-mutating /api
+        // routes). A machine-generated report never needs live HTML. sanitize-html
+        // is used (not DOMPurify) so the Node server bundle stays free of jsdom.
+        const html = sanitizeHtml(await marked(content), {
+          allowedTags: sanitizeHtml.defaults.allowedTags.concat([
+            "img", "h1", "h2", "input", "del", "ins",
+          ]),
+          allowedAttributes: {
+            ...sanitizeHtml.defaults.allowedAttributes,
+            img: ["src", "alt", "title"],
+            input: ["type", "checked", "disabled"], // GitHub-style task lists
+            td: ["align"], th: ["align"],
+          },
+          // Block remote/javascript image sources — only inline data images.
+          allowedSchemes: ["http", "https", "mailto", "data"],
+        });
         res.setHeader("Content-Type", "text/html; charset=utf-8");
+        // Defense-in-depth: forbid scripts and remote loads for this view entirely.
+        res.setHeader(
+          "Content-Security-Policy",
+          "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+        );
         res.send(`<!DOCTYPE html><html><head><meta charset="UTF-8">
 <title>${filename}</title>
 <style>
@@ -268,7 +301,7 @@ async function startStreamableHTTPServer(
     }
   });
 
-  const httpServer = app.listen(port, async (err) => {
+  const httpServer = app.listen(port, HOST, async (err?: Error) => {
     if (err) {
       console.error("Failed to start server:", err);
       process.exit(1);
