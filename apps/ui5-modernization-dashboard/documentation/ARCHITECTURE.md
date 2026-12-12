@@ -160,7 +160,7 @@ Wichtigste Felder (TypeScript-Schema: `ModernizationState` in `src/mcp-app.ts`):
 | `stage` | Früh-Zustand vor der Phasen-Ansicht: `"started"` (Dashboard geöffnet) → `"linting"` (Baseline-Linter läuft). Steuert die Idle-Screens „Modernisierung gestartet"/„Linter läuft". Wird verworfen, sobald die erste `phases`-Liste ankommt |
 | `phases[]` | die 6 Phasen (siehe unten) |
 | `deferredIssues[]` | zurückgestellte Findings (Completed-Screen) |
-| `reportPath`, `issuesPath` | absolute Pfade zu MODERNIZATION-REPORT.md / -ISSUES.md |
+| `reportPath`, `issuesPath` | absolute Pfade zu MODERNIZATION-REPORT.md / -ISSUES.md; `null` bis die Documentation-Phase sie schreibt |
 | `gitActivity`, `lastGitActivityAt` | vom Server-Polling befüllt (nicht vom Workflow) |
 
 **Phasen-Objekt** (`PhaseState`), pro Eintrag in `phases[]`:
@@ -172,12 +172,19 @@ sowie die Gate-Felder `gateDurationSeconds`, `gateTestsPassed`, `gateTestsTotal`
 > **Schema-Falle:** Die Phasen-Objekte MÜSSEN `id` und `name` heißen. `normalizePhase`
 > fängt altes `phase`/`title` noch ab, aber der Workflow muss `id`/`name` pushen.
 
+> **Merge-Semantik (`phases`):** `writeState` ersetzt das `phases`-Array **nicht**,
+> sondern mergt es bei Same-Run-Pushes **per `id`** (eingehende Felder überlagern,
+> `null`/`undefined` wird übersprungen, neue `id`s angehängt, nach `id` sortiert). So
+> kollabiert ein verkürzter Push (nur die geänderte Phase) den Stepper nicht und löscht
+> keine früher gesetzten Felder wie `durationSeconds`/`commit`. Nur ein **neuer Lauf**
+> ersetzt das Array ganz. Siehe Changelog 2026-12-12.
+
 ### 2. Der Server (`main.ts` + `server.ts`)
 
 Ein Node-Prozess, der in **zwei Transport-Modi** laufen kann — beide bedienen denselben State. **In beiden Fällen ist der tragende Statuskanal das MCP-Tool `update-status`** (der Workflow pusht darüber, nie über HTTP). Welcher Modus läuft, entscheidet nur das `--stdio`-Startflag:
 
 - **stdio-Modus** (`node dist-server/main.js --stdio`): MCP-Server über stdio, für **Claude Desktop**. Der Host spricht den Server direkt über die MCP-Verbindung an — kein HTTP, kein Port (die Desktop-Sandbox blockiert Port-Binding ohnehin). Kein Git-Polling, daher fehlt die Git-Aktivität im Desktop-Widget, es sei denn, der Workflow pusht sie explizit in den State.
-- **HTTP-Modus** (`node dist-server/main.js`, der Zweig ohne `--stdio`): Express auf Port **3001** (überschreibbar via `PORT`-Env). Dieser Modus existiert **allein, um im CLI-Fall die Dashboard-Seite im Browser auszuliefern** — er ist nicht der „Haupt"- oder bevorzugte Weg, sondern die Browser-Variante. Er bietet das MCP-Protokoll zusätzlich über HTTP (`/mcp`) an und macht als Einziger das **Git-Polling** (alle 5 s): liest Commits seit `startedAt` und aktuell geänderte/neue Dateien aus `projectPath` und schreibt sie als `gitActivity` zurück in den State.
+- **HTTP-Modus** (`node dist-server/main.js`, der Zweig ohne `--stdio`): Express auf Port **3001** (überschreibbar via `PORT`-Env), gebunden auf **`127.0.0.1`** (Loopback — nicht `0.0.0.0`; aktiviert zugleich die Host-/Origin-Validierung, CORS auf Loopback-Origins beschränkt — s. Security-Härtung 2026-12-12). Dieser Modus existiert **allein, um im CLI-Fall die Dashboard-Seite im Browser auszuliefern** — er ist nicht der „Haupt"- oder bevorzugte Weg, sondern die Browser-Variante. Er bietet das MCP-Protokoll zusätzlich über HTTP (`/mcp`) an und macht als Einziger das **Git-Polling** (alle 5 s): liest Commits seit `startedAt` und aktuell geänderte/neue Dateien aus `projectPath` und schreibt sie als `gitActivity` zurück in den State.
 
 > Statusfluss und Transport sind getrennt: Der Status der Modernisierung geht in CLI **und** Desktop über `update-status` (MCP). HTTP liefert im CLI nur die Browser-Oberfläche — der Browser *liest* dann per `/api/status`, aber geschrieben wird nie über HTTP.
 
@@ -191,7 +198,7 @@ Ein Node-Prozess, der in **zwei Transport-Modi** laufen kann — beide bedienen 
 - `POST /api/reset-app` → Repo auf Original-Branch zurücksetzen (optional `removeWorkBranch: true` im Body)
 - `POST /api/merge-app` → Work-Branch via `git merge --no-ff` in Original-Branch mergen; nur wenn Run completed und alle Gates passed
 - `POST /api/resume-app` → pausierten Lauf fortsetzen: spawnt `claude --resume <sessionId>` in einem Terminal (macOS); nur wenn `status:"paused"` und eine gültige `sessionId` vorliegt
-- `GET /files/:filename` → rendert eine .md-Datei (Report/Issues) als styled HTML-Seite; löst Pfad aus State auf, Fallback auf `modernization-history/`
+- `GET /files/:filename` → rendert eine .md-Datei (Report/Issues) als styled HTML-Seite; löst Pfad aus State auf, Fallback auf `modernization-history/`. Der gerenderte Markdown wird **sanitized** (`sanitize-html`) und die Seite trägt eine strikte CSP (Markdown stammt aus beliebigen modernisierten Repos → Stored-XSS-Schutz, s. 2026-12-12)
 - `ALL /mcp` → Streamable-HTTP-MCP-Transport (pro Request eine neue `McpServer`-Instanz)
 
 **MCP-Tools** (`server.ts`, in beiden Modi verfügbar):
@@ -200,8 +207,8 @@ Ein Node-Prozess, der in **zwei Transport-Modi** laufen kann — beide bedienen 
 - `update-status` — Partial-State mergen (der Workflow pusht hierüber); Server verwaltet Zeitstempel (`startedAt`, `phaseStartedAt`, `completedAt`, `stoppedAt`)
 - `reset-status` — State auf idle
 - `stop-status` — Run als gestoppt markieren (`status:"stopped"`), dabei Fortschrittsdaten erhalten (Phasen, Findings, deferred Issues). Für User-Abbruch, nicht für `reset`
-- `reset-app` — Gesamten Modernisierungslauf rückgängig machen: verwirft uncommitted Changes auf dem Work-Branch (`git checkout . && git clean -fd`), wechselt zurück auf den Original-Branch, setzt Dashboard auf idle und schreibt ein persistentes `lastOutcome`. Optional: Work-Branch löschen (`removeWorkBranch: true`). Nach einem Merge: erkennt `mergeStatus:"merged"` und setzt nur Dashboard auf idle (kein Branch-Switch nötig). **Worktree-aware:** ist `projectPath` ein Git-Worktree (Desktop „Use worktree"), wird der Worktree entfernt (`git worktree remove`) statt eines Branch-Switches — der Original-Branch lebt bereits im Root-Checkout
-- `merge-app` — Work-Branch via `git merge --no-ff` in Original-Branch mergen. Nur verfügbar wenn Run completed und alle Gates passed. Erstellt Merge-Commit mit Zusammenfassung (Findings, Phasen). Setzt `mergeStatus:"merged"` und `mergedAt`. Verweigert bei fehlgeschlagenen Gates oder wenn bereits gemergt. **Worktree-aware:** bei einem Worktree läuft der Merge direkt im Root-Repo (das schon auf dem Original-Branch steht), mit `git merge --abort` als Rollback
+- `reset-app` — Gesamten Modernisierungslauf rückgängig machen: verwirft uncommitted Changes auf dem Work-Branch (`git checkout . && git clean -fd`), wechselt zurück auf den Original-Branch, setzt Dashboard auf idle und schreibt ein persistentes `lastOutcome`. Optional: Work-Branch löschen (`removeWorkBranch: true`). Nach einem Merge: erkennt `mergeStatus:"merged"` und setzt nur Dashboard auf idle (kein Branch-Switch nötig). **Worktree-aware:** ist `projectPath` ein Git-Worktree (Desktop „Use worktree"), wird der Worktree entfernt (`git worktree remove`) statt eines Branch-Switches — der Original-Branch lebt bereits im Root-Checkout. **Branch-Guard:** validiert `originalBranch`/`workBranch` aus dem State via `isValidBranchName()` und verwendet `--` vor Branch-Operanden, bevor irgendein `git` läuft (Argument-Injection-Schutz, s. 2026-12-12)
+- `merge-app` — Work-Branch via `git merge --no-ff` in Original-Branch mergen. Nur verfügbar wenn Run completed und alle Gates passed. Erstellt Merge-Commit mit Zusammenfassung (Findings, Phasen). Setzt `mergeStatus:"merged"` und `mergedAt`. Verweigert bei fehlgeschlagenen Gates oder wenn bereits gemergt. **Worktree-aware:** bei einem Worktree läuft der Merge direkt im Root-Repo (das schon auf dem Original-Branch steht), mit `git merge --abort` als Rollback. **Branch-Guard:** wie bei `reset-app` — Namen validiert + `--`-Separator (s. 2026-12-12)
 - `request-stop` / `stop-status` — Zwei-Stufen-Stop: `request-stop` setzt nur `stopRequested` (Button), `stop-status` finalisiert (`status:"stopped"`, s.o.)
 - `request-pause` / `pause-status` — Zwei-Stufen-Pause: `request-pause` setzt nur `pauseRequested` (Button), `pause-status` finalisiert (`status:"paused"`, Fortschritt erhalten, resumbar)
 - `resume-app` — pausierten Lauf fortsetzen (CLI/Standalone): spawnt `claude --resume <sessionId>` in einem neuen Terminal (nur macOS), sodass **dieselbe** Session ab der pausierten Phase weiterläuft. Nur wenn `status:"paused"` und eine gültige `sessionId` vorliegt; validiert die Session-ID gegen einen sicheren Zeichensatz vor dem Shell-Spawn. Lässt `status:"paused"` stehen — der wiedererweckte Agent setzt selbst auf `running` (via `writeState`-Resuming-Branch, `startedAt`/Fortschritt bleiben erhalten). Im Desktop-Widget ein No-Op (ein sandboxed iframe kann kein Terminal öffnen) — die UI führt es nur bei `standaloneMode` aus
@@ -226,6 +233,8 @@ Gebaut mit **UI5 Web Components** (`@ui5/webcomponents`, `-fiori`, `-icons`). Ge
 **Eager pre-fetch:** Beim Laden holt die UI per `fetch("/api/status")` sofort den State, noch bevor `app.connect()` abgeschlossen ist — so sieht der Nutzer den aktuellen Screen ohne Wartezeit auf den MCP-Handshake.
 
 **Counter-Derivation:** Sowohl Server (`writeState`) als auch Frontend (`renderDashboard`) leiten `findingsFixed`/`findingsRemaining`/`overallProgress` aus den Phasen-Daten ab, falls der Agent sie nicht explizit pusht.
+
+**Stepper-Reconcile:** Vor dem Rendern reconciled das Frontend das `phases`-Array gegen `EXPECTED_PHASES` (die 6 bekannten Phasen) via `reconcilePhases()`: fehlende Phasen werden als `pending`-Platzhalter ergänzt, tatsächlich vorhandene Phasen gewinnen. So zeigt der Stepper bei einem Live-Lauf immer alle 6 Kreise inkl. Documentation, auch wenn ein Push ein kürzeres Array trug. Bei leerem `phases`-Array (Idle/Früh-Screens) ist es ein No-op. Gürtel-und-Hosenträger zum server-seitigen By-`id`-Merge (s. Phasen-Merge-Semantik oben).
 
 ## Datenfluss (End-to-End)
 
@@ -406,6 +415,25 @@ Der `modernize-ui5-app`-Skill (`SKILL.md`) orchestriert den gesamten Ablauf:
 
 > Neueste zuerst. Ein Eintrag pro nennenswerter Änderung. Format: `### JJJJ-MM-TT — Titel`,
 > darunter kurze Stichpunkte. Bei Code-Änderungen gern den Commit-Hash nennen.
+
+### 2026-12-12 — Stepper-Kollaps-Fix: `phases` wird per `id` gemergt, nie mehr ersetzt
+
+Ein realer Modernisierungslauf zeigte den Phasen-Stepper, wie er Kreis um Kreis wuchs (1 nach Phase 1, dann 2, … nie 6), „current phase" hing fest, keine Dauern unter den Kreisen, und die Documentation-Phase fehlte im Stepper **und** in der Abschlusstabelle. Commits `cf6c671` (Fix), `92d0cd4` (vorbestehende Working-Tree-Änderungen), `39bb3f9` (Rebuild). Dreischichtiger Fix, Server ist der tragende:
+
+- **Grundursache:** `writeState` (`server.ts`) mergte jeden `update-status`-Push mit einem flachen Spread (`{ ...existing, ...fields }`), sodass ein eingehendes `phases`-Array das bestehende **komplett ersetzte**. Der Workflow soll auf jedem Push das volle `$PHASES_JSON` mitschicken, aber in jenem Lauf pushte der Agent verkürzte Arrays (nur die geänderte Phase) → jeder Push kollabierte den Stepper und verlor weggelassene Felder (`durationSeconds`, `commit`). Das ist die bekannte „Agent-folgt-Prosa"-Lücke, kein Skill-Textfehler.
+- **`server.ts` (Grundfix):** `phases` wird bei Same-Run-Pushes (`!isNewRun`) jetzt **per `id` gemergt** — bestehende Phasen nach `id` indexieren, eingehende Felder überlagern, aber `null`/`undefined` überspringen (damit ein winziger `{id,status}`-Push `commit`/`durationSeconds` nicht ausnullt; echte `0`/`""`/`false` gewinnen), neue `id`s anhängen, nach `id` sortieren. Neue Läufe ersetzen weiterhin ganz. Spiegelt das bestehende „Server besitzt `activityHistory`"-Muster. Grep-Token im Bundle: `allHaveId`.
+- **`src/mcp-app.ts` (Gürtel + Hosenträger):** `EXPECTED_PHASES` (die 6 Phasen) + `reconcilePhases()` füllen fehlende Phasen als `pending`-Platzhalter vor `buildStepper`, sodass der Stepper bei einem Live-Lauf immer alle 6 Kreise inkl. Documentation zeigt; „Phase X of 6". No-op, solange `phases` leer ist (Idle-/Früh-Screens unverändert).
+- **`SKILL.md` (Konsistenz):** Die Documentation-Phase pusht Phase 6 jetzt `running` → `completed` mit Metriken (Dauer/Commit/Dateien) wie Phase 1, sodass der Completion-Push ein vollständiges 6-Phasen-Array trägt.
+- **Tests (`server.test.ts`):** Merge-per-`id` über inkrementelle Pushes; neuer Lauf ersetzt ganz; ein 1-Element-Push erhält die übrigen Phasen. 28/28 grün.
+- **Verifikations-Falle:** Der laufende stdio-MCP-Server einer Session bleibt nach `npm run deliver` auf dem **alten** Code, bis die Session neu startet (`get-status` zeigt den alten `serverBuild`). Logik über `npm test` (In-Process-`createServer`) + Bundle-Grep prüfen, nicht am Live-Tool.
+
+### 2026-12-12 — Security-Härtung: Markdown-Sanitizing, Loopback-Bind, Branch-Namen-Guard
+
+Drei Sicherheits-Findings im Dashboard behoben (Commit `4c76172`, Branch `security-fixes-dashboard`, mit nach main gemergt). Betrifft `main.ts`, `server.ts`, `src/mcp-app.ts`, plus `dompurify`/`sanitize-html` als neue Dependencies.
+
+- **Stored XSS:** Report-/Issues-Markdown (aus beliebigen modernisierten Repos) ging via `marked` ungefiltert in `innerHTML` bzw. `res.send`. Jetzt sanitized — `sanitize-html` serverseitig (vermeidet jsdom im Bundle), `DOMPurify` in der Browser-UI (`openMarkdown`) — plus strikte CSP auf der `/files`-Ansicht.
+- **Offene HTTP-Fläche:** Der Express-Server band auf `0.0.0.0` mit weit offenem CORS → unauthentifizierte state-mutierende `/api`-Routen im LAN, CSRF/DNS-Rebinding. Jetzt Bind auf `127.0.0.1` (aktiviert zugleich die Host-/Origin-Validierung des Frameworks), CORS auf Loopback-Origins beschränkt.
+- **git-Argument-Injection:** Branch-Namen aus dem State flossen ohne `--`-Separator als Positional-Args in `git`. Jetzt `isValidBranchName()` (lehnt option-artige/malformede Namen ab) + `--` vor Branch-/Pfad-Operanden in `reset-app`/`merge-app`. Regressionstest ergänzt.
 
 ### 2026-12-07 — Theme folgt dem Host: prefers-color-scheme im Browser, Host-Context im Desktop
 
